@@ -18,7 +18,6 @@ const ping = (t: number, northM = 0, over = {}) => ({
   source: 'sim' as const,
   tripId: null,
   inTransit: false,
-  tracked: false,
   live: true,
   ignition: null,
   accuracyM: 300,

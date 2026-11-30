@@ -107,17 +107,15 @@ describe('HALT-SIM (rule sheet: 2 km radius, 2 consecutive pings)', () => {
     expect(raised).toHaveLength(1);
   });
 
-  it('only while the trip is tracked (truck_assigned … reached_unloading), not just in transit', () => {
-    const early = [ping(0), ping(20)].map((f) => ({ ...f, inTransit: false }));
-    expect(run(haltSimRule, early, C).opened).toHaveLength(1);
-    const pings = [ping(0), ping(20), ping(40), ping(60)].map((f) => ({ ...f, tracked: false }));
+  it('only while the trip is in transit', () => {
+    const pings = [ping(0), ping(20), ping(40), ping(60)].map((f) => ({ ...f, inTransit: false }));
     expect(run(haltSimRule, pings, C).opened).toHaveLength(0);
   });
 
-  it('leaving the tracked stages ends a confirmed halt', () => {
-    const { effects } = run(haltSimRule, [ping(0), ping(20), ping(40, 0, { tracked: false })], C);
+  it('leaving transit ends a confirmed halt', () => {
+    const { effects } = run(haltSimRule, [ping(0), ping(20), ping(40, 0, { inTransit: false })], C);
     expect(effects.episodes.find((e) => e.op === 'close')).toMatchObject({
-      metrics: { endReason: 'not_tracked' },
+      metrics: { endReason: 'not_in_transit' },
     });
   });
 });
