@@ -18,6 +18,7 @@ export function fix(seconds: number, overrides: Partial<RuleFix> = {}): RuleFix 
     source: 'driver_app',
     tripId: TRIP,
     inTransit: true,
+    tracked: true,
     live: true,
     ignition: null,
     accuracyM: 5,

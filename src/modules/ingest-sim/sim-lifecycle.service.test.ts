@@ -169,7 +169,6 @@ describe('SimLifecycleService', () => {
         tel: '9876543210',
         src: [18.78, 74.27],
         dest: [16.81, 81.53],
-        truckNumber: 'MH42BF0711',
         invoice: 'LD-1',
         loadId: 'load-1',
       }),

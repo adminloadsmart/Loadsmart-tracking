@@ -5,7 +5,7 @@ import type { PointSource } from '../points';
 import type { ProcessedPoint } from '../processing/pipeline';
 import type { RouteStore } from '../routes/route.store';
 import type { TripRoutes } from '../routes/trip-routes';
-import { IN_TRANSIT_STATUS, type ActiveTripIndex } from '../trips';
+import { ACTIVE_STATUSES, IN_TRANSIT_STATUS, type ActiveTripIndex } from '../trips';
 import { mergeParams, RULE_DEFAULTS } from './defaults';
 import { AlertChange, RulesRepository, VehicleEffects } from './rules.repository';
 import { Effects, FixRule, RuleContext, RuleFix, RuleId } from './rule.types';
@@ -108,6 +108,7 @@ export class RuleEngine {
           source: point.source,
           tripId: point.tripId ?? null,
           inTransit: !!point.tripId && loadStatuses.get(point.tripId) === IN_TRANSIT_STATUS,
+          tracked: isTrackedStatus(point.tripId ? loadStatuses.get(point.tripId) : undefined),
           live:
             !point.flags?.supplementary &&
             nowMs - t <= (point.source === 'sim' ? SIM_LIVE_WINDOW_MS : LIVE_WINDOW_MS),
@@ -276,3 +277,7 @@ const splitOnce = (key: string): [string, string] => {
   const i = key.indexOf('|');
   return [key.slice(0, i), key.slice(i + 1)];
 };
+
+/** truck_assigned … reached_unloading: every status the trip is followed in before delivery. */
+const isTrackedStatus = (status: string | null | undefined): boolean =>
+  !!status && (ACTIVE_STATUSES as readonly string[]).includes(status);

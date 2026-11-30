@@ -43,6 +43,8 @@ export interface RuleFix {
   tripId: string | null;
   /** The trip is in transit (rules scoped to "while the trip is in transit"). */
   inTransit: boolean;
+  /** The trip is on the road at any tracked stage: truck_assigned up to reached_unloading (HALT-SIM). */
+  tracked: boolean;
   /** False for buffered/supplementary or >10 min old fixes: recorded, but raise no alert. */
   live: boolean;
   /** Ignition (ACC) when the source knows it — Roadcast device only. */

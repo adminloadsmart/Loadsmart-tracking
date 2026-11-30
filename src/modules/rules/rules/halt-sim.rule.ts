@@ -19,10 +19,12 @@ export interface HaltSimState {
 }
 
 /**
- * HALT-SIM (rule sheet, docs/simrules.md): a trip-level stop while in transit, seen through SIM
+ * HALT-SIM (rule sheet, docs/simrules.md): a trip-level stop from truck assignment to the end of the
+ * drop-off, seen through SIM
  * (cell-tower) pings that come every ~15-20 min with no speed.
  *
- *  - Evaluated only while the trip is in transit.
+ *  - Evaluated at every tracked stage: truck_assigned, in_transit_loading, reached_loading, loaded,
+ *    in_transit_unloading and reached_unloading (`fix.tracked`). Not after delivery.
  *  - A ping is "halted" if it is within `haltRadiusM` (2,000 m) of the anchor = the first ping of
  *    the cluster. Tower hand-over moves a parked phone 1-3 km, so the radius sits above that.
  *  - Halt start = first ping of the cluster. Confirmed (episode recorded, alert raised) when
@@ -55,9 +57,9 @@ export const haltSimRule: FixRule<HaltSimState> = {
     const p = ctx.params;
     let s: HaltSimState = { ...this.initial(), ...state };
 
-    // Only while the trip is in transit.
-    if (!fix.inTransit || !fix.tripId) {
-      if (s.confirmed) endHalt(s, s.lastInMs, 'not_in_transit', effects);
+    // Only while the trip is tracked (truck_assigned … reached_unloading).
+    if (!fix.tracked || !fix.tripId) {
+      if (s.confirmed) endHalt(s, s.lastInMs, 'not_tracked', effects);
       return { ...this.initial(), lastFix: point(fix) };
     }
     // A different trip starts clean.
