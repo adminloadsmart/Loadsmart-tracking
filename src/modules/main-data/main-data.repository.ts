@@ -209,7 +209,15 @@ interface LoadRow {
 interface LoadColumns {
   trackingSource: boolean;
   departedDrop: boolean;
+  /** loads.loading_point_id: a loading point changed on the load itself (main's LoadLoadingPointOverride). */
+  loadingPoint: boolean;
 }
+
+/** The trip's pickup loading point: the load's own override, else its requisition's or posting's. */
+const pickupLoadingPointSql = (columns: LoadColumns) =>
+  columns.loadingPoint
+    ? 'COALESCE(l.loading_point_id, r.loading_point_id, p.pickup_loading_point_id)'
+    : 'COALESCE(r.loading_point_id, p.pickup_loading_point_id)';
 
 const loadSelect = (columns: LoadColumns) => `
   SELECT l.id, l.tenant_id, l.code, NULLIF(btrim(l.title), '') AS title, l.status::text AS status, l.posting_type::text AS posting_type,
@@ -219,7 +227,7 @@ const loadSelect = (columns: LoadColumns) => `
          l.driver_number,
          NULLIF(btrim(tm.gps_device_imei), '') AS device_imei,
          ${columns.trackingSource ? 'l.tracking_source::text' : 'NULL::text'} AS tracking_source,
-         COALESCE(r.loading_point_id, p.pickup_loading_point_id) AS loading_point_id,
+         ${pickupLoadingPointSql(columns)} AS loading_point_id,
          COALESCE(r.customer_delivery_point_id, p.drop_customer_delivery_point_id)
            AS delivery_point_id,
          COALESCE(r.customer_id, p.customer_id) AS customer_id,
@@ -391,9 +399,10 @@ export class MainDataRepository {
   constructor(private readonly dataSource: DataSource) {}
 
   /**
-   * The loads SELECT. loads.tracking_source and loads.departed_drop_at arrive with main
-   * migrations — until they have run, select NULL instead, so tracking keeps working (it picks
-   * its own source order, and a delivered load isn't followed to the drop's exit).
+   * The loads SELECT. loads.tracking_source, loads.departed_drop_at and loads.loading_point_id
+   * arrive with main migrations — until they have run, select NULL instead (or the planned
+   * loading point), so tracking keeps working (it picks its own source order, and a delivered
+   * load isn't followed to the drop's exit).
    */
   private async select(): Promise<string> {
     return loadSelect(await this.columns());
@@ -404,19 +413,22 @@ export class MainDataRepository {
       .query(
         `SELECT column_name FROM information_schema.columns
          WHERE table_schema = 'loads' AND table_name = 'loads'
-           AND column_name IN ('tracking_source', 'departed_drop_at')`,
+           AND column_name IN ('tracking_source', 'departed_drop_at', 'loading_point_id')`,
       )
       .then((rows: Array<{ column_name: string }>) => {
         const names = new Set(rows.map((row) => row.column_name));
         return {
           trackingSource: names.has('tracking_source'),
           departedDrop: names.has('departed_drop_at'),
+          loadingPoint: names.has('loading_point_id'),
         };
       });
     try {
       const columns = await this.loadColumns;
       // look again once main migrates
-      if (!columns.trackingSource || !columns.departedDrop) this.loadColumns = undefined;
+      if (!columns.trackingSource || !columns.departedDrop || !columns.loadingPoint) {
+        this.loadColumns = undefined;
+      }
       return columns;
     } catch (err) {
       this.loadColumns = undefined;
@@ -714,6 +726,7 @@ export class MainDataRepository {
    */
   async tripPoints(loadIds: string[]): Promise<Map<string, MainTripPoints>> {
     if (loadIds.length === 0) return new Map();
+    const columns = await this.columns();
     const rows: Array<{
       id: string;
       vehicle_number: string | null;
@@ -722,7 +735,7 @@ export class MainDataRepository {
       drop_loading_point_id: string | null;
     }> = await this.dataSource.query(
       `SELECT l.id, l.vehicle_number,
-              COALESCE(r.loading_point_id, p.pickup_loading_point_id) AS pickup_loading_point_id,
+              ${pickupLoadingPointSql(columns)} AS pickup_loading_point_id,
               COALESCE(r.customer_delivery_point_id, p.drop_customer_delivery_point_id)
                 AS drop_customer_delivery_point_id,
               p.drop_loading_point_id

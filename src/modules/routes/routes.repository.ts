@@ -21,6 +21,22 @@ export interface TripNeedingRoute {
   destination_lat: number | null;
   destination_lng: number | null;
   destination_address: string | null;
+  /** A load trip's current loading and unloading point, saved on the route (see
+   *  resetMovedStops); null for created trips. */
+  loading_point_id: string | null;
+  delivery_point_id: string | null;
+}
+
+/** A load on the road whose unloading point changed: routed on from its latest point. */
+export interface TripWithMovedDrop {
+  id: string;
+  from: { lat: number; lng: number };
+  promised_delivery_at: Date | null;
+  loading_point_id: string | null;
+  delivery_point_id: string;
+  destination_lat: number | null;
+  destination_lng: number | null;
+  destination_address: string | null;
 }
 
 export interface TripRouteRow {
@@ -60,6 +76,7 @@ const PROGRESS_POINTS_LIMIT = 5_000;
 
 export interface TripNeedingApproach {
   id: string;
+  loadingPointId: string;
   origin: { lat: number; lng: number };
   destination: { lat: number; lng: number };
 }
@@ -183,8 +200,107 @@ export class RoutesRepository {
           : trip
             ? addressOf(trip.destinationName, trip.destinationAddress)
             : null,
+        loading_point_id: load ? load.loadingPointId : null,
+        delivery_point_id: load ? load.deliveryPointId : null,
       };
     });
+  }
+
+  /**
+   * Catches active loads whose loading or unloading point changed after their route was planned
+   * (main's Edit load / load page; a point is changeable until the truck reaches it):
+   *  - a new pickup, or a new drop before the truck has left the plant: the trip's whole route
+   *    history goes (an approved alternate was drawn for the old stop too) with its planning
+   *    status (no back-off), so the planner plans it again from scratch; a stale approach leg goes;
+   *  - a new drop once the truck is on the road: the history stays (where it drove is still "on
+   *    route") and the trip is returned to be routed on from its latest point to the new drop.
+   * Routes saved without the stops (created trips, rows from before) are left alone.
+   */
+  async resetMovedStops(): Promise<{ reset: string[]; dropMoved: TripWithMovedDrop[] }> {
+    const loads = await this.mainData.activeLoads();
+    if (loads.length === 0) return { reset: [], dropMoved: [] };
+    const params = [
+      loads.map((l) => l.id),
+      loads.map((l) => l.loadingPointId),
+      loads.map((l) => l.deliveryPointId),
+    ];
+    const current = `unnest($1::uuid[], $2::uuid[], $3::uuid[]) AS c(trip_id, pickup_id, drop_id)`;
+    const { reset, dropMovedIds } = await this.dataSource.transaction(async (manager) => {
+      const stale: Array<{ trip_id: string; pickup_moved: boolean; drop_moved: boolean }> =
+        await manager.query(
+          `SELECT c.trip_id,
+                  EXISTS (SELECT 1 FROM tracking.trip_routes r
+                          WHERE r.trip_id = c.trip_id AND r.loading_point_id IS NOT NULL
+                            AND c.pickup_id IS NOT NULL AND r.loading_point_id <> c.pickup_id)
+                    AS pickup_moved,
+                  COALESCE(n.delivery_point_id <> c.drop_id, false) AS drop_moved
+           FROM ${current}
+           LEFT JOIN LATERAL (
+             SELECT r.delivery_point_id FROM tracking.trip_routes r
+             WHERE r.trip_id = c.trip_id ORDER BY r.version DESC LIMIT 1
+           ) n ON true`,
+          params,
+        );
+      // Left the plant: in transit to the drop (or past it), by stage or by its timestamp.
+      const onRoad = new Set(
+        loads
+          .filter((l) => l.status === IN_TRANSIT_STATUS || l.milestones.inTransitAt)
+          .map((l) => l.id),
+      );
+      const reset = stale
+        .filter((r) => r.pickup_moved || (r.drop_moved && !onRoad.has(r.trip_id)))
+        .map((r) => r.trip_id);
+      if (reset.length > 0) {
+        await manager.query(`DELETE FROM tracking.trip_routes WHERE trip_id = ANY($1::uuid[])`, [
+          reset,
+        ]);
+        await manager.query(
+          `DELETE FROM tracking.trip_route_status WHERE trip_id = ANY($1::uuid[])`,
+          [reset],
+        );
+      }
+      await manager.query(
+        `DELETE FROM ${APPROACH_TABLE} a USING ${current}
+         WHERE a.trip_id = c.trip_id AND a.loading_point_id IS NOT NULL
+           AND c.pickup_id IS NOT NULL AND a.loading_point_id <> c.pickup_id`,
+        params,
+      );
+      const dropMovedIds = stale
+        .filter((r) => r.drop_moved && !r.pickup_moved && onRoad.has(r.trip_id))
+        .map((r) => r.trip_id);
+      return { reset, dropMovedIds };
+    });
+    if (dropMovedIds.length === 0) return { reset, dropMoved: [] };
+
+    const moved = loads.filter((l) => dropMovedIds.includes(l.id));
+    const places = await this.mainData.places(
+      [],
+      moved.map((l) => l.deliveryPointId!),
+    );
+    const dropMoved: TripWithMovedDrop[] = [];
+    for (const load of moved) {
+      const last = await this.dataSource
+        .createQueryBuilder()
+        .select(['p.lat AS lat', 'p.lng AS lng'])
+        .from('tracking.location_points', 'p')
+        .where('p.trip_id = :tripId', { tripId: load.id })
+        .orderBy('p.recorded_at', 'DESC')
+        .limit(1)
+        .getRawOne<{ lat: number; lng: number }>();
+      const drop = places.get(load.deliveryPointId!);
+      if (!last || !drop) continue; // routed again on a later run, once both are known
+      dropMoved.push({
+        id: load.id,
+        from: { lat: Number(last.lat), lng: Number(last.lng) },
+        promised_delivery_at: load.promisedDeliveryAt,
+        loading_point_id: load.loadingPointId,
+        delivery_point_id: drop.id,
+        destination_lat: drop.lat,
+        destination_lng: drop.lng,
+        destination_address: [drop.name, drop.address].filter(Boolean).join(', ') || null,
+      });
+    }
+    return { reset, dropMoved };
   }
 
   /**
@@ -232,6 +348,7 @@ export class RoutesRepository {
       if (!first) continue;
       result.push({
         id: load.id,
+        loadingPointId: loading.id,
         origin: { lat: Number(first.lat), lng: Number(first.lng) },
         destination: { lat: loading.lat, lng: loading.lng },
       });
@@ -252,6 +369,7 @@ export class RoutesRepository {
 
   async saveApproachRoute(input: {
     tripId: string;
+    loadingPointId?: string | null;
     origin: { lat: number; lng: number };
     route: { polyline: string; distanceM: number; durationS: number | null } | null;
     provider: string | null;
@@ -267,6 +385,7 @@ export class RoutesRepository {
         'distance_m',
         'duration_s',
         'provider',
+        'loading_point_id',
       ])
       .values({
         trip_id: input.tripId,
@@ -276,6 +395,7 @@ export class RoutesRepository {
         distance_m: input.route?.distanceM ?? null,
         duration_s: input.route?.durationS ?? null,
         provider: input.route ? input.provider : null,
+        loading_point_id: input.loadingPointId ?? null,
       })
       .orIgnore()
       .execute();
@@ -312,14 +432,17 @@ export class RoutesRepository {
     provider: string;
     promisedAt: Date | null;
     createdBy: string | null;
+    /** The load's loading / unloading point the route was planned for (load trips). */
+    loadingPointId?: string | null;
+    deliveryPointId?: string | null;
   }): Promise<TripRouteRow> {
     const rows: TripRouteRow[] = await this.dataSource.query(
       `INSERT INTO tracking.trip_routes
          (id, trip_id, version, kind, polyline, distance_m, duration_s, provider, promised_at, created_by,
-          time_profile)
+          time_profile, loading_point_id, delivery_point_id)
        VALUES ($1, $2,
                COALESCE((SELECT max(version) FROM tracking.trip_routes WHERE trip_id = $2), 0) + 1,
-               $3, $4, $5, $6, $7, $8, $9, $10::jsonb)
+               $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12)
        RETURNING id, trip_id, version, kind, polyline, distance_m, duration_s, time_profile,
                  promised_at, created_at`,
       [
@@ -333,6 +456,8 @@ export class RoutesRepository {
         input.promisedAt,
         input.createdBy,
         input.timeProfile ? JSON.stringify(input.timeProfile) : null,
+        input.loadingPointId ?? null,
+        input.deliveryPointId ?? null,
       ],
     );
     return rows[0];

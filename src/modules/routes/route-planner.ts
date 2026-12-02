@@ -1,15 +1,20 @@
 import type { Logger } from 'pino';
 import { Geocoder, ProviderError, RouteProvider } from './google.client';
 import { haversineMeters } from '../processing/geo';
-import { RoutesRepository, TripNeedingApproach, TripNeedingRoute } from './routes.repository';
+import {
+  RoutesRepository,
+  TripNeedingApproach,
+  TripNeedingRoute,
+  TripWithMovedDrop,
+} from './routes.repository';
 
 const BATCH = 20;
 /** A first point this close to the loading point has no approach leg worth drawing. */
 const APPROACH_MIN_M = 1_000;
 
 /**
- * Plans each active trip's road route ONCE (Google Routes API), from the loading point to the
- * delivery point — load trips and trips created from the tracking screen alike — geocoding a
+ * Plans each active trip's road route ONCE (Google Routes API) — again only when the load's
+ * loading or unloading point changes (resetMovedStops) — from the loading point to the delivery point — load trips and trips created from the tracking screen alike — geocoding a
  * point first when it has no coordinates (cached on a master place, so each address is geocoded
  * once). Runs on the scheduler leader;
  * failures back off exponentially (5 min … 6 h) and the trip's route_status says why
@@ -24,8 +29,19 @@ export class RoutePlanner {
   ) {}
 
   async planPending(): Promise<number> {
-    const trips = await this.repository.tripsNeedingRoute(BATCH);
+    const { reset, dropMoved } = await this.repository.resetMovedStops();
+    if (reset.length > 0) {
+      this.logger.info({ tripIds: reset }, 'Stop changed; planning the route again');
+    }
     let planned = 0;
+    for (const trip of dropMoved) {
+      try {
+        if (await this.routeToNewDrop(trip)) planned += 1;
+      } catch (err) {
+        this.logger.warn({ err, tripId: trip.id }, 'Routing to the new drop failed');
+      }
+    }
+    const trips = await this.repository.tripsNeedingRoute(BATCH);
     for (const trip of trips) {
       try {
         if (await this.plan(trip)) planned += 1;
@@ -66,6 +82,7 @@ export class RoutePlanner {
       origin: trip.origin,
       route,
       provider: provider.name,
+      loadingPointId: trip.loadingPointId,
     });
   }
 
@@ -110,8 +127,40 @@ export class RoutePlanner {
       provider: this.provider.name,
       promisedAt: trip.promised_delivery_at,
       createdBy: null,
+      loadingPointId: trip.loading_point_id,
+      deliveryPointId: trip.delivery_point_id,
     });
     await this.repository.setRouteStatus(trip.id, 'ok', false);
+    return true;
+  }
+
+  /** A truck on the road whose unloading point changed: a new route version from its latest point
+   *  to the new drop (the older versions stay "on route" for where it already drove). Left for the
+   *  next run when the provider or the drop's coordinates aren't there yet. */
+  private async routeToNewDrop(trip: TripWithMovedDrop): Promise<boolean> {
+    if (!this.provider) return false;
+    const destination = await this.locate(
+      trip.destination_lat,
+      trip.destination_lng,
+      trip.delivery_point_id,
+      trip.destination_address,
+    );
+    if (!destination) return false;
+    const route = await this.provider.computeRoute(trip.from, destination);
+    if (!route) return false;
+    await this.repository.insertRoute({
+      tripId: trip.id,
+      kind: 'planned',
+      polyline: route.polyline,
+      distanceM: route.distanceM,
+      durationS: route.durationS,
+      timeProfile: route.timeProfile ?? null,
+      provider: this.provider.name,
+      promisedAt: trip.promised_delivery_at,
+      createdBy: null,
+      loadingPointId: trip.loading_point_id,
+      deliveryPointId: trip.delivery_point_id,
+    });
     return true;
   }
 
