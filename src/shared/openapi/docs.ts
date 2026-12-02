@@ -4,6 +4,7 @@ import swaggerUi from 'swagger-ui-express';
 import { registerAlertsOpenApi } from '../../modules/alerts/alerts.openapi';
 import { registerSimConsentOpenApi } from '../../modules/ingest-sim/sim-consent.openapi';
 import { registerRoutesOpenApi } from '../../modules/routes/routes.openapi';
+import { registerShareLinksOpenApi } from '../../modules/share-links/share-links.openapi';
 import { registerTrackingApiOpenApi } from '../../modules/tracking-api/tracking-api.openapi';
 import { registry, TAGS } from './core';
 
@@ -27,6 +28,7 @@ export function getOpenApiDocument() {
     registerAlertsOpenApi(registry);
     registerRoutesOpenApi(registry);
     registerSimConsentOpenApi(registry);
+    registerShareLinksOpenApi(registry);
 
     cached = new OpenApiGeneratorV31(registry.definitions).generateDocument({
       openapi: '3.1.0',
@@ -42,6 +44,11 @@ export function getOpenApiDocument() {
         { name: TAGS.ALERTS, description: 'Rule-engine alerts and the event history behind them' },
         { name: TAGS.RULE_SETTINGS, description: 'Per-tenant rule enablement and parameters' },
         { name: TAGS.ROUTES, description: 'Planned-route approval and replanning' },
+        {
+          name: TAGS.SHARE_LINKS,
+          description:
+            'Public tracking links: staff create/revoke; /public/track/{token} needs no auth',
+        },
       ],
     });
   }

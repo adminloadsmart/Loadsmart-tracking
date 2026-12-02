@@ -34,6 +34,14 @@ export const env = {
   // probes and Prometheus scraping work the same way for each deployment.
   opsPort: numberWithDefault('OPS_PORT', 9100),
   corsOrigins,
+  // Express `trust proxy`: how many proxy hops (LB, ingress) sit in front of the api role, so
+  // req.ip is the client's IP for the public share-link rate limits. 0 = none (direct).
+  trustProxy: numberWithDefault('TRUST_PROXY', 0),
+  // Frontend origin serving public tracking links: a link is `${base}/t/${token}`.
+  publicTrackingBaseUrl:
+    nodeEnv === 'production'
+      ? required('PUBLIC_TRACKING_BASE_URL')
+      : (process.env.PUBLIC_TRACKING_BASE_URL ?? 'http://localhost:3000'),
   databaseUrl: required('DATABASE_URL'),
   redisUrl: process.env.REDIS_URL ?? 'redis://localhost:6380',
   // The main loadsmart backend's Redis: its access-token blocklist, checked on every driver and

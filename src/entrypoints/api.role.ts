@@ -34,6 +34,7 @@ export const startApiRole: RoleStarter = async ({ dataSource, health, logger }) 
             })
           : null,
       simConsentOptions: simConsentOptionsFromEnv(env),
+      publicTrackingBaseUrl: env.publicTrackingBaseUrl,
     }),
   );
   const server = createServer(app);
