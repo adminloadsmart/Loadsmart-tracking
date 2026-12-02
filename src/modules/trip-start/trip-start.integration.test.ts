@@ -88,11 +88,11 @@ describe.skipIf(!available)('trip.started end to end (real Redis + Postgres)', (
       )
     ).map((r: { payload: Record<string, unknown> }) => r.payload);
 
-  it('a truck 3 km from where it was assigned → one trip.started, however many fixes follow', async () => {
+  it('a truck 1 km+ from where it was assigned → one trip.started, however many fixes follow', async () => {
     const trip = await assignedTrip();
     await feed(trip, [
       [600, 0],
-      [400, 1200],
+      [400, 600],
     ]);
     expect(await started()).toEqual([]);
     await feed(trip, [[200, 3300]]);
@@ -110,7 +110,7 @@ describe.skipIf(!available)('trip.started end to end (real Redis + Postgres)', (
       source: 'driver_app',
       pings: 1,
     });
-    expect(Number(events[0].distanceM)).toBeGreaterThanOrEqual(3000);
+    expect(Number(events[0].distanceM)).toBeGreaterThanOrEqual(1000);
     expect(await ds.query(`SELECT count(*)::int AS n FROM tracking.trip_start_events`)).toEqual([
       { n: 1 },
     ]);

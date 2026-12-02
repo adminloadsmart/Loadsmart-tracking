@@ -22,10 +22,10 @@ describe('evaluateTripStart', () => {
     expect(result.state?.anchor).toMatchObject({ lat: 28.6, t: T0 });
   });
 
-  it('a phone / GPS fix 3 km away starts the trip, stamped with that fix', () => {
-    const result = evaluateTripStart(null, ctx, [fix(0, 0), fix(5, 1500), fix(10, 3100)]);
+  it('a phone / GPS fix 1 km away starts the trip, stamped with that fix', () => {
+    const result = evaluateTripStart(null, ctx, [fix(0, 0), fix(5, 500), fix(10, 1100)]);
     expect(result.started).toMatchObject({ t: T0 + 10 * MIN, pings: 1, source: 'driver_app' });
-    expect(result.started!.distanceM).toBeGreaterThan(3000);
+    expect(result.started!.distanceM).toBeGreaterThan(1000);
     expect(result.started!.from).toMatchObject({ t: T0 });
   });
 
@@ -36,7 +36,7 @@ describe('evaluateTripStart', () => {
 
   it('stays quiet under the distance', () => {
     expect(
-      evaluateTripStart(null, ctx, [fix(0, 0), fix(5, 1000), fix(10, 2900)]).started,
+      evaluateTripStart(null, ctx, [fix(0, 0), fix(5, 300), fix(10, 900)]).started,
     ).toBeNull();
   });
 

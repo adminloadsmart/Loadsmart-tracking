@@ -110,7 +110,7 @@ export const env = {
   // Below this speed a truck counts as stopped.
   geofenceStopSpeedKmh: numberWithDefault('GEOFENCE_STOP_SPEED_KMH', 5),
   // trip.started: the truck has moved this far from where it was assigned (m)…
-  tripStartDistanceM: numberWithDefault('TRIP_START_DISTANCE_M', 3000),
+  tripStartDistanceM: numberWithDefault('TRIP_START_DISTANCE_M', 1000),
   // …and for SIM (coarse, 10-20 min apart) this many distinct pings must be that far.
   tripStartSimMinPings: numberWithDefault('TRIP_START_SIM_MIN_PINGS', 2),
   // A driver's SIM consent stays valid this long (months), for every load they are on.

@@ -17,7 +17,7 @@ export interface TripStartOptions {
 }
 
 export const DEFAULT_TRIP_START_OPTIONS: TripStartOptions = {
-  distanceM: 3000,
+  distanceM: 1000,
   simMinPings: 2,
 };
 
