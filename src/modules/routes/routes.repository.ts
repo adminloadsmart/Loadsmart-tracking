@@ -4,6 +4,7 @@ import { MainDataRepository } from '../main-data';
 import { TrackingTripEntity, RUNNING_TRIP_STATUSES } from '../tracking-api/trip.entity';
 import type { TimeProfile } from './route-time';
 import { IN_TRANSIT_STATUS } from '../trips';
+import type { PointSource } from '../points';
 
 export interface TripNeedingRoute {
   id: string;
@@ -41,8 +42,21 @@ export interface InTransitTrip {
   tenant_id: string;
   vehicle_id: string;
   tracking_started_at: Date | null;
+  /** When the load went in transit (left the plant): fixes before it are not progress. */
+  in_transit_at: Date | null;
   promised_delivery_at: Date | null;
 }
+
+/** A stored fix of a trip, for rebuilding its progress along a route. */
+export interface TripProgressPoint {
+  t: number;
+  lat: number;
+  lng: number;
+  source: PointSource;
+}
+
+/** Most fixes replayed when a trip's progress is rebuilt (a week of SIM fixes is ~500). */
+const PROGRESS_POINTS_LIMIT = 5_000;
 
 export interface TripNeedingApproach {
   id: string;
@@ -352,7 +366,37 @@ export class RoutesRepository {
         tenant_id: l.tenantId,
         vehicle_id: l.vehicleId!,
         tracking_started_at: l.startedAt,
+        in_transit_at: l.milestones.inTransitAt ? new Date(l.milestones.inTransitAt) : null,
         promised_delivery_at: l.promisedDeliveryAt,
       }));
+  }
+
+  /** The trip's latest stored fixes from `since` on, oldest first (only accepted ones live here). */
+  async tripProgressPoints(tripId: string, since: Date | null): Promise<TripProgressPoint[]> {
+    const query = this.dataSource
+      .createQueryBuilder()
+      .select([
+        'p.recorded_at AS recorded_at',
+        'p.lat AS lat',
+        'p.lng AS lng',
+        'p.source AS source',
+      ])
+      .from('tracking.location_points', 'p')
+      .where('p.trip_id = :tripId', { tripId })
+      .orderBy('p.recorded_at', 'DESC')
+      .limit(PROGRESS_POINTS_LIMIT);
+    if (since) query.andWhere('p.recorded_at >= :since', { since });
+    const rows = await query.getRawMany<{
+      recorded_at: Date;
+      lat: number;
+      lng: number;
+      source: PointSource;
+    }>();
+    return rows.reverse().map((row) => ({
+      t: new Date(row.recorded_at).getTime(),
+      lat: Number(row.lat),
+      lng: Number(row.lng),
+      source: row.source,
+    }));
   }
 }

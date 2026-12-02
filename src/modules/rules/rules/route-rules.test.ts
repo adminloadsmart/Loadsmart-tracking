@@ -4,7 +4,7 @@ import { TripRoutes } from '../../routes/trip-routes';
 import type { TripRouteRow } from '../../routes/routes.repository';
 import { alreadyLateSeverity, evaluateDelay, promisedTime } from '../delay';
 import { deviationGpsRule } from './deviation-gps.rule';
-import { progressGpsRule } from './progress-gps.rule';
+import { progressGpsRule, replayProgress } from './progress-gps.rule';
 import { ctx, every, fix, M, run, T0, TRIP } from './rule-test-kit';
 
 /** A straight 111 km route due north from (28.6, 77.2). */
@@ -170,6 +170,22 @@ describe('DELAY-GPS progress + projection', () => {
     const { state } = run(progressGpsRule, fixes, P);
     expect(state.furthestAlongM).toBeCloseTo(14_000, -1);
     expect(state.lastFixMs).toBe(fix(900).t);
+  });
+
+  it('rebuilds progress from stored fixes, the same as live ones (route planned late)', () => {
+    const stored = [
+      { t: fix(0).t, source: 'sim' as const, ...at(10_000) },
+      { t: fix(1200).t, source: 'sim' as const, ...at(30_000) },
+      { t: fix(600).t, source: 'sim' as const, ...at(20_000) }, // out of order: sorted first
+      { t: fix(1800).t, source: 'sim' as const, ...at(25_000) }, // tower jump back
+    ];
+    const state = replayProgress(TRIP, ROUTES, stored, P.params)!;
+    expect(state.tripId).toBe(TRIP);
+    expect(state.routeVersion).toBe(1);
+    expect(state.furthestAlongM).toBeCloseTo(30_000, -1);
+    expect(state.lastFixMs).toBe(fix(1800).t);
+    expect(state.samples.map((sample) => sample.t)).toEqual(stored.map((p) => p.t).sort());
+    expect(replayProgress(TRIP, ROUTES, [], P.params)).toBeNull();
   });
 
   /** The test route's expected time: no provider duration, so uniform at the nominal 50 km/h. */

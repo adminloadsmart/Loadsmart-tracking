@@ -286,6 +286,43 @@ describe.skipIf(!available)('routes, DELAY-GPS and DEV-GPS end to end (fixture G
     expect(view.body.data.eta.remainingKm).toBeCloseTo(111.2 - 32, 0);
   });
 
+  it('a route planned after the SIM fixes: progress rebuilt from them, stale ETA and km covered shown', async () => {
+    const trip = await setup(600, 480);
+    // SIM fixes every 20 min from 7 h to 3 h ago (0 → 40 km), before the trip had any route.
+    await feed(
+      trip,
+      Array.from({ length: 13 }, (_, i) => ({ minAgo: 420 - i * 20, alongM: i * 3_333 })),
+      'sim',
+    );
+    const before = await request(app)
+      .get(`/v1/trips/${trip.tripId}`)
+      .set('Authorization', `Bearer ${token()}`);
+    expect(before.body.data).toMatchObject({ eta: null, coveredKm: null, route: null });
+    // No route: km covered is the filtered SIM distance (straight lines, ~40 km).
+    expect(before.body.data.distanceKmBySource.sim).toBeCloseTo(40, 0);
+
+    await routes.planner.planPending();
+    // The processor cached "no route" while the fixes came in; that cache lives 60 s.
+    routes.store.invalidate(trip.tripId);
+    await rules.tick(Date.now());
+    const after = await request(app)
+      .get(`/v1/trips/${trip.tripId}`)
+      .set('Authorization', `Bearer ${token()}`);
+    // The last fix is 3 h old: the ETA is the estimate from the last known progress, marked stale.
+    expect(after.body.data.eta).toMatchObject({ stale: true });
+    expect(after.body.data.eta.remainingKm).toBeCloseTo(111.2 - 40, 0);
+    expect(after.body.data.coveredKm).toBeCloseTo(40, 0);
+
+    // Live fixes carry on from the rebuilt progress; a fresh one clears the stale mark.
+    await feed(trip, [{ minAgo: 1, alongM: 50_000 }], 'sim');
+    await rules.tick(Date.now() + 2 * 60_000);
+    const live = await request(app)
+      .get(`/v1/trips/${trip.tripId}`)
+      .set('Authorization', `Bearer ${token()}`);
+    expect(live.body.data.eta).toMatchObject({ stale: false });
+    expect(live.body.data.coveredKm).toBeCloseTo(50, 0);
+  });
+
   it('pre-transit: a truck_assigned trip gets a delivery ETA (approach + dwell + route), no alerts', async () => {
     const trip = await setup(-600, 60, 'truck_assigned'); // promise long past: must not alert
     await routes.planner.planPending();

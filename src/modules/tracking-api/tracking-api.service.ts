@@ -5,6 +5,7 @@ import type { PointSource } from '../points';
 import { decodePolyline } from '../routes';
 import type { Geocoder } from '../routes';
 import type { LatestPosition, VehicleStateStore } from '../processing/vehicle-state.store';
+import { simTrackDistanceM } from '../processing/sim-distance';
 import { statsWindowStart, vehicleStats } from './vehicle-stats';
 import type {
   CreateTripBody,
@@ -23,6 +24,9 @@ import {
   TripRow,
   VehicleRow,
 } from './tracking-api.repository';
+
+/** Most SIM fixes read to measure a trip's SIM distance (one every 20 min: ~70 a day). */
+const SIM_DISTANCE_POINTS = 5_000;
 
 /** A position older than this is shown as stale on the map (phone sends every 15 s). */
 export const STALE_AFTER_MS = 10 * 60_000;
@@ -311,14 +315,22 @@ export class TrackingApiService {
 
   async trip(scope: TenantScope, tripId: string) {
     const trip = await this.requireTrip(scope, tripId);
-    const [metrics, latest, rawEta, routes, driverChanges] = await Promise.all([
+    const [metrics, latest, rawEta, routes, driverChanges, simPoints] = await Promise.all([
       this.positions.readTripMetrics(tripId),
       trip.vehicle_id ? this.positions.readLatest([trip.vehicle_id]) : Promise.resolve(new Map()),
       this.readEta(tripId),
       this.repository.currentRoutes([tripId]),
       // Only created trips are edited here; a load's driver changes in the main backend.
       trip.created ? this.repository.driverChanges(tripId) : Promise.resolve([]),
+      // The pipeline sums no SIM distance (tower positions are too coarse fix to fix): it is
+      // measured here from the trip's SIM fixes, filtered (sim-distance).
+      this.repository.tripPoints(tripId, 'sim', SIM_DISTANCE_POINTS),
     ]);
+    if (simPoints.length > 1) {
+      metrics.distanceMBySource.sim = simTrackDistanceM(
+        simPoints.map((p) => ({ t: new Date(p.recorded_at).getTime(), lat: p.lat, lng: p.lng })),
+      );
+    }
     const route = routes.get(tripId);
     const eta = etaView(rawEta);
     const routeKm = route ? round1(route.distance_m / 1000) : null;
