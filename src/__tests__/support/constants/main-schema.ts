@@ -63,6 +63,8 @@ export const MAIN_SCHEMA_SQL = `
   ALTER TABLE loads.loads ADD COLUMN IF NOT EXISTS posting_id uuid;
   ALTER TABLE loads.loads ADD COLUMN IF NOT EXISTS truck_assigned_at timestamptz;
   ALTER TABLE loads.loads ADD COLUMN IF NOT EXISTS in_transit_loading_at timestamptz;
+  -- A loading point changed on the load itself (main's LoadLoadingPointOverride).
+  ALTER TABLE loads.loads ADD COLUMN IF NOT EXISTS loading_point_id uuid;
   DO $$ BEGIN
     CREATE TYPE loads.loads_tracking_source_enum AS ENUM ('gps', 'driver_app', 'sim', 'fastag');
   EXCEPTION WHEN duplicate_object THEN NULL; END $$;
