@@ -22,6 +22,7 @@ import { createTripsModule } from '../trips';
 import type { Geocoder, RouteProvider } from './google.client';
 import { encodePolyline } from './route-geometry';
 import { createRoutesModule } from './index';
+import { RedisSimEtas } from '../ingest-sim/sim-eta';
 
 const available = await infraAvailable();
 const SECRET = 'integration-test-secret-integration-test';
@@ -321,6 +322,48 @@ describe.skipIf(!available)('routes, DELAY-GPS and DEV-GPS end to end (fixture G
       .set('Authorization', `Bearer ${token()}`);
     expect(live.body.data.eta).toMatchObject({ stale: false });
     expect(live.body.data.coveredKm).toBeCloseTo(50, 0);
+  });
+
+  it("no ETA of our own: a SIM trip shows Intugine's, until ours exists or the truck reaches the drop", async () => {
+    const trip = await setup(600, 120);
+    const view = async () =>
+      (await request(app).get(`/v1/trips/${trip.tripId}`).set('Authorization', `Bearer ${token()}`))
+        .body.data;
+    const etaAtMs = Date.now() + 5 * 3_600_000;
+    await new RedisSimEtas(redis).save(trip.tripId, {
+      etaAtMs,
+      asOfMs: Date.now() - 10 * 60_000,
+      distanceRemainedM: 150_000,
+      timeRemainedS: 5 * 3600,
+    });
+
+    // No route of ours: Intugine's ETA.
+    expect((await view()).eta).toMatchObject({
+      basis: 'sim_provider',
+      etaAt: new Date(etaAtMs).toISOString(),
+      remainingKm: 150,
+      speedKmh: 30,
+      stale: false,
+    });
+    const listed = await request(app).get('/v1/trips').set('Authorization', `Bearer ${token()}`);
+    expect(
+      listed.body.data.trips.find((t: { tripId: string }) => t.tripId === trip.tripId).eta,
+    ).toMatchObject({ basis: 'sim_provider' });
+
+    // Ours, once worked out, wins.
+    await routes.planner.planPending();
+    routes.store.invalidate(trip.tripId);
+    await feed(trip, [{ minAgo: 2, alongM: 20_000 }], 'sim');
+    await rules.tick(Date.now());
+    expect((await view()).eta.basis).not.toBe('sim_provider');
+
+    // At the drop, no ETA from Intugine (ours stops there too).
+    await redis.del(`trk:trip:${trip.tripId}:eta`);
+    await ds.query(
+      `UPDATE loads.loads SET status = 'reached_unloading', reached_delivery_point_at = now() WHERE id = $1`,
+      [trip.tripId],
+    );
+    expect((await view()).eta).toBeNull();
   });
 
   it('pre-transit: a truck_assigned trip gets a delivery ETA (approach + dwell + route), no alerts', async () => {

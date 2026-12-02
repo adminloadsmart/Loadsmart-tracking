@@ -11,6 +11,7 @@ import {
 import {
   IntugineClient,
   RedisSimCursors,
+  RedisSimEtas,
   SIM_POLL_QUEUE,
   SimPollJob,
   SimPollJobData,
@@ -141,6 +142,7 @@ export const startPollerRole: RoleStarter = async ({ dataSource, health, logger 
       activeTrips,
       points.publisher,
       { limit: env.intugineStatusLimit },
+      new RedisSimEtas(redis),
     );
     startWorker<SimPollJobData>(
       'sim',

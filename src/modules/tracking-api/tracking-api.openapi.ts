@@ -104,7 +104,7 @@ export function registerTrackingApiOpenApi(registry: OpenAPIRegistry): void {
     responses: {
       200: {
         description:
-          '{ trips: [trip summary + position | null + eta | null] }. eta = delivery ETA { etaAt, promisedAt, projectedDelayMin, remainingKm, speedKmh, paceFactor, basis (planned | blended | observed | pre_transit), stage, stale, evaluatedAt }, from truck assignment on (refreshed every minute): Google expected time for the route ahead × the truck pace factor; null until the trip has a planned route and, before the plant, a position.',
+          "{ trips: [trip summary + position | null + eta | null] }. eta = delivery ETA { etaAt, promisedAt, projectedDelayMin, remainingKm, speedKmh, paceFactor, basis (planned | blended | observed | pre_transit | sim_provider), stage, stale, evaluatedAt }, from truck assignment on (refreshed every minute): Google expected time for the route ahead × the truck pace factor; null until the trip has a planned route and, before the plant, a position. When that can't be worked out, a SIM trip still on its way gets Intugine's own ETA (basis sim_provider: location time + OSM car time, no halts; remainingKm / speedKmh may be null; stale after 60 min).",
       },
       400: { description: 'Validation failed', ...errorContent },
       ...authErrors,

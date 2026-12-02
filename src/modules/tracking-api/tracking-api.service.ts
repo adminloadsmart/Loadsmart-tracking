@@ -6,6 +6,7 @@ import { decodePolyline } from '../routes';
 import type { Geocoder } from '../routes';
 import type { LatestPosition, VehicleStateStore } from '../processing/vehicle-state.store';
 import { simTrackDistanceM } from '../processing/sim-distance';
+import type { SimProviderEta } from '../ingest-sim/sim-eta';
 import { statsWindowStart, vehicleStats } from './vehicle-stats';
 import type {
   CreateTripBody,
@@ -106,9 +107,10 @@ type EtaView = {
   etaAt: string;
   promisedAt: string | null;
   projectedDelayMin: number;
-  remainingKm: number;
-  speedKmh: number;
-  /** planned | blended | observed (on the road to the drop) | pre_transit (before leaving the plant). */
+  remainingKm: number | null;
+  speedKmh: number | null;
+  /** planned | blended | observed (on the road to the drop) | pre_transit (before leaving the plant)
+   *  | sim_provider (Intugine's own ETA, shown only when ours can't be worked out). */
   basis: string;
   /** How much longer than Google's car time the truck is taking / expected to take. */
   paceFactor: number | null;
@@ -136,6 +138,38 @@ function etaView(eta: Record<string, string>): EtaView | null {
 }
 
 const round1 = (value: number) => Math.round(value * 10) / 10;
+
+/** Same limit as our own ETA (DELAY staleAfterMin): an older location makes the ETA an estimate. */
+const SIM_ETA_STALE_MS = 60 * 60_000;
+
+/** Intugine's ETA only stands in while the truck is on its way: not once it reached the drop. */
+function simEtaApplies(trip: TripRow): boolean {
+  const m = trip.milestones ?? {};
+  return trip.tracking_state === 'active' && !m.reachedDeliveryPointAt && !m.deliveredAt;
+}
+
+/** Intugine's ETA (curr_ETA from its status API) in the API's ETA shape. */
+export function simEtaView(trip: TripRow, sim: SimProviderEta, nowMs: number): EtaView {
+  const promisedMs = trip.promised_delivery_at
+    ? new Date(trip.promised_delivery_at).getTime()
+    : null;
+  const remainingKm = sim.distanceRemainedM === null ? null : round1(sim.distanceRemainedM / 1000);
+  return {
+    etaAt: new Date(sim.etaAtMs).toISOString(),
+    promisedAt: promisedMs === null ? null : new Date(promisedMs).toISOString(),
+    projectedDelayMin: promisedMs === null ? 0 : Math.round((sim.etaAtMs - promisedMs) / 60_000),
+    remainingKm,
+    speedKmh:
+      remainingKm !== null && sim.timeRemainedS
+        ? round1(remainingKm / (sim.timeRemainedS / 3600))
+        : null,
+    basis: 'sim_provider',
+    paceFactor: null,
+    stage: null,
+    stale: nowMs - sim.asOfMs > SIM_ETA_STALE_MS,
+    evaluatedAt: new Date(sim.asOfMs).toISOString(),
+  };
+}
 
 function routeView(route: PlannedRouteRow | undefined) {
   return route
@@ -181,7 +215,16 @@ export class TrackingApiService {
     private readonly addresses?: AddressResolver,
     /** Forward geocoding (Google), for a master place saved without a pin. */
     private readonly geocoder?: Geocoder | null,
+    /** Reads Intugine's latest ETA for a SIM trip (trk:trip:{id}:sim-eta). */
+    private readonly readSimEta: ((tripId: string) => Promise<SimProviderEta | null>) | null = null,
   ) {}
+
+  /** Our ETA; when we can't work one out (no route, say), Intugine's for a SIM trip on its way. */
+  private async etaWithSimFallback(trip: TripRow, own: EtaView | null): Promise<EtaView | null> {
+    if (own || !this.readSimEta || !simEtaApplies(trip)) return own;
+    const sim = await this.readSimEta(trip.id);
+    return sim ? simEtaView(trip, sim, Date.now()) : null;
+  }
 
   /** Adds `address` (reverse-geocoded) to each position view; null where there's no position. */
   private async withAddresses<T extends PositionView | null>(
@@ -292,12 +335,15 @@ export class TrackingApiService {
       // Only a position reported for THIS trip is the trip's position.
       return position && position.tripId === trip.id ? toPositionView(position, now) : null;
     });
-    const positions = await this.withAddresses(views);
+    const [positions, etaViews] = await Promise.all([
+      this.withAddresses(views),
+      Promise.all(trips.map((trip, index) => this.etaWithSimFallback(trip, etaView(etas[index])))),
+    ]);
     return {
       trips: trips.map((trip, index) => ({
         ...tripView(trip),
         position: positions[index],
-        eta: etaView(etas[index]),
+        eta: etaViews[index],
       })),
     };
   }
@@ -332,7 +378,7 @@ export class TrackingApiService {
       );
     }
     const route = routes.get(tripId);
-    const eta = etaView(rawEta);
+    const eta = await this.etaWithSimFallback(trip, etaView(rawEta));
     const routeKm = route ? round1(route.distance_m / 1000) : null;
     const position = trip.vehicle_id ? latest.get(trip.vehicle_id) : undefined;
     // Until the waterfall (Phase 6) picks an authoritative source, report the largest source's
@@ -355,7 +401,15 @@ export class TrackingApiService {
       routeStatus: trip.route_status,
       route: routeView(route),
       // Route km already driven = route length − what the ETA says is left (null until both exist).
-      coveredKm: routeKm !== null && eta ? round1(Math.max(0, routeKm - eta.remainingKm)) : null,
+      // With Intugine's ETA (no route of ours), km covered is the trip's own SIM distance.
+      coveredKm:
+        eta?.basis === 'sim_provider'
+          ? metrics.distanceMBySource.sim !== undefined
+            ? round1(metrics.distanceMBySource.sim / 1000)
+            : null
+          : routeKm !== null && eta?.remainingKm != null
+            ? round1(Math.max(0, routeKm - eta.remainingKm))
+            : null,
       eta,
       driverChanges: driverChanges.map(driverChangeView),
     };
