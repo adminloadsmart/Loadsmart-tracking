@@ -10,7 +10,12 @@ import {
   type SimConsentView,
 } from './sim-consent.record';
 import type { SimConsentStore } from './sim-consent.repository';
-import type { ConsentUpdate, SimTripRow, SimTripStore } from './sim-trip.repository';
+import {
+  isFirstRecheck,
+  type ConsentUpdate,
+  type SimTripRow,
+  type SimTripStore,
+} from './sim-trip.repository';
 
 export interface SimConsentOptions {
   /** Minimum gap between consent calls for one number while it is pending (each may re-send the SMS). */
@@ -102,10 +107,8 @@ export class SimConsentService {
 
     const live = await this.store.findLiveByTrip(load.tripId);
     const reused = !live && isConsentValid(await this.consents.find(phone), now);
-    const existing =
-      live ??
-      (await this.store.insert({ ...load, phone, reusedConsent: reused })) ??
-      (await this.store.findLiveByTrip(load.tripId));
+    const existing = live ?? (await this.store.insert({ ...load, phone, reusedConsent: reused }));
+    // Another process (the memo acceptance) created the row just now and is asking: never text twice.
     if (!existing) return 'waiting';
     if (reused && existing.consentReused) consentChecks.inc({ result: 'reused' });
     // Already asked: later checks belong to checkDue, which paces them.
@@ -115,6 +118,60 @@ export class SimConsentService {
     // A new trip asks Intugine at once, even if the number was texted a moment ago for another
     // load: the driver is told about this trip, and a consent given meanwhile is picked up.
     return this.check(existing, now, true);
+  }
+
+  /**
+   * The shipper accepted the memo: the driver's consent is checked with Intugine at once instead
+   * of on the next scheduler tick. Allowed: nothing is sent. Not given: that same call sends the
+   * consent request. Unlike `request`, a consent on file is confirmed with Intugine too (the
+   * driver may have withdrawn it), and stands if Intugine can't be reached. Safe to repeat: a
+   * load that was already asked is left to the scheduler.
+   */
+  async requestOnAcceptance(load: SimLoad, now = new Date()): Promise<ConsentOutcome> {
+    const phone = normalizePhone(load.driverNumber);
+    if (!phone) return 'no_phone';
+
+    const live = await this.store.findLiveByTrip(load.tripId);
+    if (live) {
+      if (live.phone === phone && live.vehicleId === load.vehicleId) return outcomeOf(live);
+      // The row of a truck cancelled since the last tick. One that may hold a billed Intugine
+      // trip is closed by the lifecycle, which then asks the new driver.
+      if (live.intugineTripId || live.carriedIntugineTripId || live.startAttempted) {
+        return 'waiting';
+      }
+      await this.store.markEnded(live, { state: 'ended', reason: 'truck_changed', now });
+    }
+    const latest = await this.store.findLatestByTrip(load.tripId);
+    if (latest?.phone === phone && latest.endReason === 'consent_unsupported') return 'fallback';
+
+    const onFile = isConsentValid(await this.consents.find(phone), now);
+    const row = await this.store.insert({ ...load, phone, reusedConsent: onFile });
+    if (!row) return 'waiting'; // the scheduler tick got there first and is asking
+    if (!onFile) return this.check(row, now, true);
+    return this.confirmOnFile(row, now);
+  }
+
+  /** Checks a consent we hold as valid with Intugine; a withdrawn one goes back to waiting. */
+  private async confirmOnFile(row: SimTripRow, now: Date): Promise<ConsentOutcome> {
+    let consent: SimConsent;
+    try {
+      consent = await this.provider.checkConsent(row.phone);
+    } catch (err) {
+      const rateLimited = err instanceof IntugineError && err.rateLimited;
+      consentChecks.inc({ result: rateLimited ? 'rate_limited' : 'error' });
+      return 'ready'; // the consent on file stands; starting the trip checks it again
+    }
+    consentChecks.inc({ result: consent.status });
+    await this.observe(row.phone, consent, now);
+    if (consent.status === 'allowed') return 'ready';
+    const current = await this.store.findLiveByTrip(row.tripId);
+    // The scheduler began starting the trip meanwhile: that start reads the same answer.
+    if (current?.id !== row.id || current.state !== 'consented' || current.startAttempted) {
+      return 'waiting';
+    }
+    const update = this.updateFor(current, consent, now);
+    await this.store.updateConsent(row.id, update);
+    return update.state === 'awaiting_consent' ? 'waiting' : 'fallback';
   }
 
   /**
@@ -146,7 +203,7 @@ export class SimConsentService {
       no_phone: 0,
     };
     const due = await this.store.awaitingConsentDue(now, this.options.checkIntervalMs, limit);
-    for (const row of due) tally[await this.check(row, now)] += 1;
+    for (const row of due) tally[await this.check(row, now, isFirstRecheck(row))] += 1;
     return tally;
   }
 

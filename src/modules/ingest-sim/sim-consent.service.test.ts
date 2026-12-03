@@ -61,13 +61,19 @@ describe('SimConsentService', () => {
     expect(checkConsent).toHaveBeenCalledTimes(1);
   });
 
-  it('re-checks a pending number only when the interval has passed', async () => {
-    const { service, store, checkConsent } = setup([consent('pending'), consent('allowed')]);
+  it('re-checks a pending number once early, then only when the interval has passed', async () => {
+    const { service, store, checkConsent } = setup([
+      consent('pending'),
+      consent('pending'),
+      consent('allowed'),
+    ]);
     await service.request(load, T0);
-    expect(await service.checkDue(at(30 * 60_000))).toMatchObject({ ready: 0, waiting: 0 });
-    expect(await service.checkDue(at(HOUR))).toMatchObject({ ready: 1 });
+    expect(await service.checkDue(at(10 * 60_000))).toMatchObject({ ready: 0, waiting: 0 });
+    expect(await service.checkDue(at(16 * 60_000))).toMatchObject({ waiting: 1 });
+    expect(await service.checkDue(at(40 * 60_000))).toMatchObject({ ready: 0, waiting: 0 });
+    expect(await service.checkDue(at(HOUR + 16 * 60_000))).toMatchObject({ ready: 1 });
     expect(store.rows[0].state).toBe('consented');
-    expect(checkConsent).toHaveBeenCalledTimes(2);
+    expect(checkConsent).toHaveBeenCalledTimes(3);
   });
 
   it('falls back when consent is denied or the operator is unsupported', async () => {

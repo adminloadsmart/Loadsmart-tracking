@@ -27,6 +27,24 @@ export function registerSimConsentOpenApi(registry: OpenAPIRegistry): void {
 
   registry.registerPath({
     method: 'post',
+    path: `${BASE}/trips/{tripId}/sim-consent/request`,
+    tags: [TAGS.TRIPS],
+    operationId: 'trips.simConsentRequest',
+    ...authenticated(
+      `Asks for the driver's consent as the trip starts (the main backend calls it when the memo is accepted): checks the number with Intugine at once, which sends the consent request when it is not given. Asks once per driver and truck; repeating it sends nothing.\n\nRequires permission: ${SIM_CONSENT_RESEND_PERMISSION}.`,
+    ),
+    request: { params: simConsentParamsSchema.shape.params },
+    responses: {
+      200: { description: 'The trip’s SIM consent, as GET returns it' },
+      ...authErrors,
+      404: { description: 'Trip not found or outside scope', ...errorContent },
+      409: { description: 'Not a SIM trip, or not being tracked', ...errorContent },
+      503: { description: 'SIM tracking is not configured on this service', ...errorContent },
+    },
+  });
+
+  registry.registerPath({
+    method: 'post',
     path: `${BASE}/trips/{tripId}/sim-consent/resend`,
     tags: [TAGS.TRIPS],
     operationId: 'trips.simConsentResend',

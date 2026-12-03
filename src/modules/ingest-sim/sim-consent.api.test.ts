@@ -142,4 +142,112 @@ describe('SimConsentApiService', () => {
       /not configured/,
     );
   });
+
+  describe('request (memo accepted)', () => {
+    const onFile = {
+      phone: '9876543210',
+      operator: 'airtel',
+      status: 'allowed' as const,
+      suggestion: null,
+      firstSentAt: null,
+      sentAt: null,
+      givenAt: new Date(),
+      validUntil: new Date(Date.now() + 30 * 86_400_000),
+      withdrawnAt: null,
+      lastCheckedAt: null,
+    };
+
+    it('not given: asks at once, and repeating it or the tick sends nothing more', async () => {
+      const { api, service, checkConsent } = setup([consent('pending')]);
+      expect(await api.request(scope, ops, 'trip-1')).toMatchObject({ status: 'link_sent' });
+      await api.request(scope, ops, 'trip-1');
+      await service.request({
+        tenantId: 'ten',
+        tripId: 'trip-1',
+        vehicleId: 'veh-1',
+        driverId: null,
+        driverNumber: '9876543210',
+      });
+      expect(checkConsent).toHaveBeenCalledTimes(1);
+    });
+
+    it('pending first, allowed moments later: the early re-check picks it up', async () => {
+      const { api, service, trips, checkConsent } = setup([consent('pending'), consent('allowed')]);
+      await api.request(scope, ops, 'trip-1');
+      await service.checkDue(new Date(Date.now() + 10 * 60_000));
+      expect(checkConsent).toHaveBeenCalledTimes(1);
+      await service.checkDue(new Date(Date.now() + 16 * 60_000));
+      expect(trips.rows[0].state).toBe('consented');
+    });
+
+    it('still pending at the early re-check: next one only after the interval', async () => {
+      const { api, service, checkConsent } = setup([consent('pending'), consent('pending')]);
+      await api.request(scope, ops, 'trip-1');
+      await service.checkDue(new Date(Date.now() + 16 * 60_000));
+      await service.checkDue(new Date(Date.now() + 40 * 60_000));
+      expect(checkConsent).toHaveBeenCalledTimes(2);
+    });
+
+    it('already allowed: the trip is ready', async () => {
+      const { api, trips } = setup([consent('allowed')]);
+      expect(await api.request(scope, ops, 'trip-1')).toMatchObject({ status: 'given' });
+      expect(trips.rows[0].state).toBe('consented');
+    });
+
+    it('a consent on file is confirmed; a withdrawn one goes back to waiting', async () => {
+      const ok = setup([consent('allowed')]);
+      await ok.consents.save(onFile);
+      expect(await ok.api.request(scope, ops, 'trip-1')).toMatchObject({ status: 'valid' });
+
+      const withdrawn = setup([consent('pending')]);
+      await withdrawn.consents.save({ ...onFile });
+      expect(await withdrawn.api.request(scope, ops, 'trip-1')).toMatchObject({
+        status: 'link_sent',
+      });
+      expect(withdrawn.trips.rows[0].state).toBe('awaiting_consent');
+    });
+
+    it('a consent on file stands when Intugine cannot be reached', async () => {
+      const { api, consents, checkConsent, trips } = setup([]);
+      await consents.save({ ...onFile });
+      checkConsent.mockRejectedValueOnce(new Error('timeout'));
+      await api.request(scope, ops, 'trip-1');
+      expect(trips.rows[0].state).toBe('consented');
+    });
+
+    it('after a truck change the new driver is asked, never the old one', async () => {
+      const { api, trips, checkConsent } = setup([consent('pending')]);
+      await trips.insert({
+        tenantId: 'ten',
+        tripId: 'trip-1',
+        vehicleId: 'veh-old',
+        driverId: null,
+        phone: '9000000001',
+      });
+      await api.request(scope, ops, 'trip-1');
+      expect(checkConsent).toHaveBeenCalledWith('9876543210');
+      expect(trips.rows[0]).toMatchObject({ state: 'ended', endReason: 'truck_changed' });
+    });
+
+    it('a running old trip is left to the lifecycle', async () => {
+      const { api, trips, checkConsent } = setup([]);
+      const row = await trips.insert({
+        tenantId: 'ten',
+        tripId: 'trip-1',
+        vehicleId: 'veh-old',
+        driverId: null,
+        phone: '9000000001',
+      });
+      row.intugineTripId = 'int-1';
+      await api.request(scope, ops, 'trip-1');
+      expect(checkConsent).not.toHaveBeenCalled();
+    });
+
+    it('only with permission, and only for SIM loads', async () => {
+      await expect(setup([]).api.request(scope, user([]), 'trip-1')).rejects.toThrow(/permission/);
+      await expect(
+        setup([], { trackingSource: 'gps' }).api.request(scope, ops, 'trip-1'),
+      ).rejects.toThrow(/not tracked by SIM/);
+    });
+  });
 });

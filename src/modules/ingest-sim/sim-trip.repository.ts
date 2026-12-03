@@ -61,6 +61,22 @@ export interface ConsentUpdate {
   error?: string | null;
 }
 
+/**
+ * The second check of a new row comes this soon: the operator's first answer is often PENDING for
+ * a driver who approves (or whose approval Intugine sees) a moment later. Costs one more SMS when
+ * the number really is pending; after it the checks are `checkIntervalMs` apart. Not sooner: a Jio
+ * number is said to need 12 minutes between tries.
+ */
+export const FIRST_RECHECK_MS = 15 * 60_000;
+
+/** Asked exactly once so far: its next check is the early one. */
+export function isFirstRecheck(row: SimTripRow): boolean {
+  return (
+    !!row.consentRequestedAt &&
+    row.consentLastCheckedAt?.getTime() === row.consentRequestedAt.getTime()
+  );
+}
+
 /** What the consent flow needs from storage (a fake in tests). */
 export interface SimTripStore {
   /** The trip's row unless it has finished (ended, unsupported or failed). */
@@ -85,7 +101,7 @@ export interface SimTripStore {
   updateConsent(id: string, update: ConsentUpdate): Promise<void>;
   /** Records that the consent re-check for this load stage ran. */
   setConsentStage(id: string, stage: number): Promise<void>;
-  /** Rows waiting on consent that have not been checked for `intervalMs` (or never). */
+  /** Rows waiting on consent that have not been checked for `intervalMs` (or never), and those due their early re-check. */
   awaitingConsentDue(now: Date, intervalMs: number, limit: number): Promise<SimTripRow[]>;
   /** Every row that has not finished. */
   liveRows(): Promise<SimTripRow[]>;
@@ -278,11 +294,16 @@ export class SimTripRepository implements SimTripStore {
     return this.dataSource.query(
       `SELECT ${COLUMNS} FROM tracking.sim_trips
        WHERE state = 'awaiting_consent'
-         AND (consent_last_checked_at IS NULL
+         -- a new row's first check may still be in flight (memo acceptance): not asked twice
+         AND ((consent_last_checked_at IS NULL
+               AND created_at <= now() - interval '3 minutes')
+              -- asked once so far: one early re-check (FIRST_RECHECK_MS), then every interval
+              OR (consent_last_checked_at = consent_requested_at
+                  AND consent_last_checked_at <= $1::timestamptz - make_interval(secs => $4))
               OR consent_last_checked_at <= $1::timestamptz - make_interval(secs => $2))
        ORDER BY consent_last_checked_at NULLS FIRST
        LIMIT $3`,
-      [now, intervalMs / 1000, limit],
+      [now, intervalMs / 1000, limit, FIRST_RECHECK_MS / 1000],
     );
   }
 
