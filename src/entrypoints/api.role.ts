@@ -20,6 +20,7 @@ export const startApiRole: RoleStarter = async ({ dataSource, health, logger }) 
       redis: redisManager.getClient(),
       mainRedis,
       jwtSecret: env.jwtSecret,
+      trackingLinkSecret: env.trackingLinkSecret ?? env.jwtSecret,
       logger,
       googleMapsApiKey: env.googleMapsApiKey,
       // Only to send a consent SMS again by hand; the status is readable without it.

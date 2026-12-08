@@ -80,6 +80,9 @@ export interface MainLoad {
   podStatus: 'pending' | 'accepted' | 'rejected' | null;
   /** When the truck left the delivery point's geofence (the main backend records trip.departed_drop). */
   departedDropAt: Date | null;
+  /** Tracking's hand-entered ETA and location (main backend console); absent on created trips. */
+  manualEta?: MainManualEta | null;
+  manualLocation?: MainManualLocation | null;
   milestones: Record<string, string | null>;
   updatedAt: Date;
   /** A trip created from the tracking screen (tracking.trips), not a load: it has no stages, POD
@@ -145,6 +148,22 @@ interface GeofenceRow {
   vehicle_ids: string[];
 }
 
+/** Tracking's ETA by hand after a driver call (main's loads.manual_eta_*): to the loading point
+ *  at Truck assigned, or a revised one to the drop (a FASTag-only load has no ETA of its own). */
+export interface MainManualEta {
+  etaAt: Date;
+  target: 'loading' | 'unloading';
+  setAt: Date | null;
+}
+
+/** The truck's location as Tracking entered it (main's loads.manual_location). */
+export interface MainManualLocation {
+  lat: number;
+  lng: number;
+  label: string | null;
+  setAt: Date;
+}
+
 export interface MainTripPoints {
   vehicleNumber: string | null;
   pickupLoadingPointId: string | null;
@@ -203,6 +222,10 @@ interface LoadRow {
   departed_drop_at: Date | null;
   closed_at: Date | null;
   updated_at: Date;
+  manual_eta_at: Date | null;
+  manual_eta_target: string | null;
+  manual_eta_set_at: Date | null;
+  manual_location: unknown;
 }
 
 /** Columns main adds by migration — absent on a main database that hasn't run them yet. */
@@ -211,6 +234,8 @@ interface LoadColumns {
   departedDrop: boolean;
   /** loads.loading_point_id: a loading point changed on the load itself (main's LoadLoadingPointOverride). */
   loadingPoint: boolean;
+  /** loads.manual_eta_* / manual_location: what Tracking entered after a driver call. */
+  manualTracking: boolean;
 }
 
 /** The trip's pickup loading point: the load's own override, else its requisition's or posting's. */
@@ -241,7 +266,12 @@ const loadSelect = (columns: LoadColumns) => `
          l.truck_assigned_at, l.loading_confirmed_at, l.at_plant_at, l.in_transit_at,
          l.reached_delivery_point_at,
          l.delivered_at, l.pod_status::text AS pod_status, ${columns.departedDrop ? 'l.departed_drop_at' : 'NULL::timestamptz'} AS departed_drop_at,
-         l.closed_at, l.updated_at
+         l.closed_at, l.updated_at,
+         ${
+           columns.manualTracking
+             ? 'l.manual_eta_at, l.manual_eta_target, l.manual_eta_set_at, l.manual_location'
+             : 'NULL::timestamptz AS manual_eta_at, NULL::text AS manual_eta_target, NULL::timestamptz AS manual_eta_set_at, NULL::jsonb AS manual_location'
+         }
   FROM loads.loads l
   LEFT JOIN loads.requisitions r ON r.id = l.requisition_id
   LEFT JOIN loads.load_postings p ON p.id = l.posting_id
@@ -305,6 +335,16 @@ function toLoad(row: LoadRow): MainLoad {
         ? row.pod_status
         : null,
     departedDropAt: row.departed_drop_at,
+    manualEta:
+      row.manual_eta_at &&
+      (row.manual_eta_target === 'loading' || row.manual_eta_target === 'unloading')
+        ? {
+            etaAt: new Date(row.manual_eta_at),
+            target: row.manual_eta_target,
+            setAt: row.manual_eta_set_at ? new Date(row.manual_eta_set_at) : null,
+          }
+        : null,
+    manualLocation: manualLocationOf(row.manual_location),
     milestones: {
       loadingConfirmedAt: iso(row.loading_confirmed_at),
       atPlantAt: iso(row.at_plant_at),
@@ -313,6 +353,21 @@ function toLoad(row: LoadRow): MainLoad {
       deliveredAt: iso(row.delivered_at),
     },
     updatedAt: row.updated_at,
+  };
+}
+
+/** loads.manual_location as entered on the console (one Google Places pick); null if unusable. */
+function manualLocationOf(value: unknown): MainManualLocation | null {
+  if (!value || typeof value !== 'object') return null;
+  const v = value as Record<string, unknown>;
+  const lat = Number(v.lat);
+  const lng = Number(v.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || typeof v.setAt !== 'string') return null;
+  return {
+    lat,
+    lng,
+    label: typeof v.label === 'string' ? v.label : null,
+    setAt: new Date(v.setAt),
   };
 }
 
@@ -413,7 +468,7 @@ export class MainDataRepository {
       .query(
         `SELECT column_name FROM information_schema.columns
          WHERE table_schema = 'loads' AND table_name = 'loads'
-           AND column_name IN ('tracking_source', 'departed_drop_at', 'loading_point_id')`,
+           AND column_name IN ('tracking_source', 'departed_drop_at', 'loading_point_id', 'manual_eta_at')`,
       )
       .then((rows: Array<{ column_name: string }>) => {
         const names = new Set(rows.map((row) => row.column_name));
@@ -421,12 +476,18 @@ export class MainDataRepository {
           trackingSource: names.has('tracking_source'),
           departedDrop: names.has('departed_drop_at'),
           loadingPoint: names.has('loading_point_id'),
+          manualTracking: names.has('manual_eta_at'),
         };
       });
     try {
       const columns = await this.loadColumns;
       // look again once main migrates
-      if (!columns.trackingSource || !columns.departedDrop || !columns.loadingPoint) {
+      if (
+        !columns.trackingSource ||
+        !columns.departedDrop ||
+        !columns.loadingPoint ||
+        !columns.manualTracking
+      ) {
         this.loadColumns = undefined;
       }
       return columns;

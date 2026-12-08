@@ -162,7 +162,7 @@ describe.skipIf(!available)('geofence check end to end (real Redis + Postgres)',
     expect(Object.values(row).every((at) => at !== null)).toBe(true);
   });
 
-  it('driving into the plant geofence while assigned → only geofence.entered (the arrival waits for the stop)', async () => {
+  it('driving into the plant geofence while assigned → geofence.entered and the arrival, still moving', async () => {
     const trip = await assignedTrip();
     await feed(trip, [
       [180, 2000],
@@ -171,18 +171,15 @@ describe.skipIf(!available)('geofence check end to end (real Redis + Postgres)',
     ]);
 
     const events = await outbox();
-    expect(events.map(([type]) => type)).toEqual(['geofence.entered']);
+    expect(events.map(([type]) => type)).toEqual(['geofence.entered', 'trip.arrived_at_pickup']);
     const logged = await ds.query(`SELECT event, load_id FROM tracking.geofence_events`);
     expect(logged).toEqual([{ event: 'enter', load_id: trip.tripId }]);
   });
 
-  it('stopped inside for 10 min → trip.arrived_at_pickup, once, stamped with when the stop began', async () => {
+  it('entering the loading geofence on the approach is the arrival, at once; the stop does not repeat it', async () => {
     const trip = await assignedTrip();
     await feed(trip, [[900, 2000]]);
     await feed(trip, [[800, 100]], 0);
-    await feed(trip, [[400, 60]], 0);
-    expect((await outbox()).map(([type]) => type)).toEqual(['geofence.entered']);
-    await feed(trip, [[100, 60]], 0); // 700 s after stopping: past the 10 min wait
 
     const events = await outbox();
     expect(events.map(([type]) => type)).toEqual(['geofence.entered', 'trip.arrived_at_pickup']);
@@ -190,14 +187,11 @@ describe.skipIf(!available)('geofence check end to end (real Redis + Postgres)',
       tenant_id: TENANT,
       loadId: trip.tripId,
       vehicleId: trip.vehicleId,
-      point: 'loading',
     });
-    const stoppedAt = Date.parse(events[1][1].occurredAt as string);
-    const confirmedAt = Date.parse(events[1][1].confirmedAt as string);
-    expect(confirmedAt - stoppedAt).toBe(10 * 60_000);
 
-    // More fixes, a redelivery: nothing new.
-    await feed(trip, [[50, 60]], 0);
+    // Stopped inside past the 10 min wait, then a redelivery: the dwell is logged, no new event.
+    await feed(trip, [[400, 60]], 0);
+    await feed(trip, [[100, 60]], 0);
     await feed(trip, [[100, 60]], 0);
     expect((await outbox()).map(([type]) => type)).toEqual([
       'geofence.entered',
@@ -208,23 +202,20 @@ describe.skipIf(!available)('geofence check end to end (real Redis + Postgres)',
     ]);
   });
 
-  it('a truck that stops sending still arrives: the tick checks the clock, and the batch does not repeat it', async () => {
+  it('a truck first seen already inside arrives after the stop: the tick checks the clock, and the batch does not repeat it', async () => {
     const trip = await assignedTrip();
-    await feed(trip, [[600, 2000]]);
-    await feed(trip, [[500, 100]], 0);
+    await feed(trip, [[500, 100]], 0); // first sighting, inside: no enter
     await feed(trip, [[40, 60]], 0); // 460 s stopped so far
     expect(await geofences.tick(Date.now())).toBe(0);
     expect(await geofences.tick(Date.now() + 200_000)).toBe(1); // now past the wait
     expect(await geofences.tick(Date.now() + 210_000)).toBe(0);
-    expect((await outbox()).map(([type]) => type)).toEqual([
-      'geofence.entered',
-      'trip.arrived_at_pickup',
-    ]);
+    const events = await outbox();
+    expect(events.map(([type]) => type)).toEqual(['trip.arrived_at_pickup']);
+    const stoppedAt = Date.parse(events[0][1].occurredAt as string);
+    const confirmedAt = Date.parse(events[0][1].confirmedAt as string);
+    expect(confirmedAt - stoppedAt).toBe(10 * 60_000);
     await feed(trip, [[1, 60]], 0); // the next fix: same arrival, same id, no second event
-    expect((await outbox()).map(([type]) => type)).toEqual([
-      'geofence.entered',
-      'trip.arrived_at_pickup',
-    ]);
+    expect((await outbox()).map(([type]) => type)).toEqual(['trip.arrived_at_pickup']);
   });
 
   it('a load past assigned gets only the geofence event, even after the stop', async () => {

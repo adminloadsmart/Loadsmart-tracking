@@ -4,7 +4,13 @@ import { encodePolyline, simplifyPolyline } from '../routes/route-geometry';
 import type { TenantScope } from '../../shared/auth/staff-token';
 import type { PointSource } from '../points';
 import { FastagCrossingRepository, type CrossingRow } from '../ingest-ulip';
-import { MainDataRepository, MainLoad, MainVehicle } from '../main-data';
+import {
+  MainDataRepository,
+  MainLoad,
+  MainManualEta,
+  MainManualLocation,
+  MainVehicle,
+} from '../main-data';
 import { ACTIVE_STATUSES, LoadStatus, trackingStateFor } from '../trips';
 import type { StatsPoint } from './vehicle-stats';
 import {
@@ -84,6 +90,9 @@ export interface TripRow {
   first_ping_at: Date | null;
   /** How an ended trip ended: delivered / closed, or called off. Null while it runs. */
   outcome: 'completed' | 'cancelled' | null;
+  /** Tracking's hand entries on the console (main's loads.manual_*); absent on created trips. */
+  manual_eta?: MainManualEta | null;
+  manual_location?: MainManualLocation | null;
   /** Only on trips created from the tracking screen (tracking.trips) — absent for load trips. */
   created?: CreatedTripExtras;
 }
@@ -628,6 +637,8 @@ export class TrackingApiRepository {
       destination: place(load.deliveryPointId),
       tracking_source: load.trackingSource,
       lr_number: load.lrNumber ?? null,
+      manual_eta: load.manualEta ?? null,
+      manual_location: load.manualLocation ?? null,
       vehicle_verified: verified.has(load.id),
       first_ping_at: firstPings.get(load.id) ?? null,
       outcome:

@@ -19,6 +19,8 @@ export const RULE_IDS = [
   'NIGHT-SIM',
   'INACT-SIM',
   'CONSENT-SIM',
+  // Tracking Scope of Work (7 Dec 2026) §9 — Loadsmart's Tracking team:
+  'EWAY-EXPIRY', // the e-way bill expires before the truck reaches the drop
 ] as const;
 export type RuleId = (typeof RULE_IDS)[number];
 

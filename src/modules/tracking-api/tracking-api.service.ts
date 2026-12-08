@@ -1,4 +1,5 @@
 import type { TenantScope } from '../../shared/auth/staff-token';
+import { trackingCodeOf } from '../../shared/utils/tracking-link';
 import { ConflictError, NotFoundError, ValidationError } from '../../shared/errors';
 import type { AddressResolver } from '../geocoding';
 import type { PointSource } from '../points';
@@ -139,6 +140,44 @@ function etaView(eta: Record<string, string>): EtaView | null {
 
 const round1 = (value: number) => Math.round(value * 10) / 10;
 
+/** Statuses before the truck reaches the loading point / the drop. */
+const BEFORE_LOADING_POINT = ['truck_assigned', 'in_transit_loading'];
+const BEFORE_DROP = [...BEFORE_LOADING_POINT, 'reached_loading', 'loaded', 'in_transit_unloading'];
+
+/** Tracking's revised ETA to the drop (Scope of Work §5), in the API's ETA shape, while the truck
+ *  hasn't reached it. Used only when there is no ETA of ours or Intugine's. */
+export function manualEtaView(trip: TripRow): EtaView | null {
+  const manual = trip.manual_eta;
+  if (!manual || manual.target !== 'unloading' || !BEFORE_DROP.includes(trip.load_status)) {
+    return null;
+  }
+  const etaMs = manual.etaAt.getTime();
+  const promisedMs = trip.promised_delivery_at
+    ? new Date(trip.promised_delivery_at).getTime()
+    : null;
+  return {
+    etaAt: manual.etaAt.toISOString(),
+    promisedAt: promisedMs === null ? null : new Date(promisedMs).toISOString(),
+    projectedDelayMin: promisedMs === null ? 0 : Math.round((etaMs - promisedMs) / 60_000),
+    remainingKm: null,
+    speedKmh: null,
+    basis: 'manual',
+    paceFactor: null,
+    stage: null,
+    stale: false,
+    evaluatedAt: (manual.setAt ?? manual.etaAt).toISOString(),
+  };
+}
+
+/** Tracking's ETA to the loading point, entered at Truck assigned, until the truck gets there. */
+function etaToLoadingView(trip: TripRow) {
+  const manual = trip.manual_eta;
+  if (!manual || manual.target !== 'loading' || !BEFORE_LOADING_POINT.includes(trip.load_status)) {
+    return null;
+  }
+  return { etaAt: manual.etaAt.toISOString(), setAt: manual.setAt?.toISOString() ?? null };
+}
+
 /** Same limit as our own ETA (DELAY staleAfterMin): an older location makes the ETA an estimate. */
 const SIM_ETA_STALE_MS = 60 * 60_000;
 
@@ -219,11 +258,21 @@ export class TrackingApiService {
     private readonly readSimEta: ((tripId: string) => Promise<SimProviderEta | null>) | null = null,
   ) {}
 
-  /** Our ETA; when we can't work one out (no route, say), Intugine's for a SIM trip on its way. */
+  /** The secret the public tracking link is signed with (the backend's TRACKING_LINK_SECRET). */
+  private trackingLinkSecret: string | null = null;
+  setTrackingLinkSecret(secret: string): void {
+    this.trackingLinkSecret = secret;
+  }
+
+  /** Our ETA; when we can't work one out (no route, say), Intugine's for a SIM trip on its way;
+   *  failing both, the revised ETA Tracking entered after a call (a FASTag-only load has no other). */
   private async etaWithSimFallback(trip: TripRow, own: EtaView | null): Promise<EtaView | null> {
-    if (own || !this.readSimEta || !simEtaApplies(trip)) return own;
-    const sim = await this.readSimEta(trip.id);
-    return sim ? simEtaView(trip, sim, Date.now()) : null;
+    if (own) return own;
+    if (this.readSimEta && simEtaApplies(trip)) {
+      const sim = await this.readSimEta(trip.id);
+      if (sim) return simEtaView(trip, sim, Date.now());
+    }
+    return manualEtaView(trip);
   }
 
   /** Adds `address` (reverse-geocoded) to each position view; null where there's no position. */
@@ -359,7 +408,9 @@ export class TrackingApiService {
     };
   }
 
-  async trip(scope: TenantScope, tripId: string) {
+  /** `address: false` skips the reverse geocode (it costs money): the console asks for it only on
+   *  refresh (Scope of Work §4). */
+  async trip(scope: TenantScope, tripId: string, options: { address?: boolean } = {}) {
     const trip = await this.requireTrip(scope, tripId);
     const [metrics, latest, rawEta, routes, driverChanges, simPoints] = await Promise.all([
       this.positions.readTripMetrics(tripId),
@@ -384,9 +435,11 @@ export class TrackingApiService {
     // Until the waterfall (Phase 6) picks an authoritative source, report the largest source's
     // distance as the trip distance and expose the per-source breakdown.
     const distances = Object.values(metrics.distanceMBySource);
-    const [tripPosition] = await this.withAddresses([
-      position && position.tripId === trip.id ? toPositionView(position) : null,
-    ]);
+    const ownPosition = position && position.tripId === trip.id ? toPositionView(position) : null;
+    const [tripPosition] =
+      options.address === false
+        ? [ownPosition && { ...ownPosition, address: null }]
+        : await this.withAddresses([ownPosition]);
     return {
       ...tripView(trip),
       distanceKm: distances.length ? Math.round(Math.max(...distances) / 10) / 100 : 0,
@@ -412,6 +465,53 @@ export class TrackingApiService {
             : null,
       eta,
       driverChanges: driverChanges.map(driverChangeView),
+      // The public tracking link's code ({site}/track/{code}): for whoever may see this trip.
+      trackingCode: this.trackingLinkSecret
+        ? trackingCodeOf(trip.id, this.trackingLinkSecret)
+        : null,
+    };
+  }
+
+  /** The public tracking page (no login, a signed link): where the truck is and when it arrives,
+   *  without phone numbers, people or money. Positions come without an address (no paid lookup
+   *  for a public page); a place Tracking entered carries its name. */
+  async publicTrip(tripId: string) {
+    const [trip, routes] = await Promise.all([
+      this.trip({ allTenants: true }, tripId, { address: false }),
+      this.repository.currentRoutes([tripId]),
+    ]);
+    // The road the truck is meant to take, for the shared link's map (google-polyline-5).
+    const polyline = routes.get(tripId)?.polyline ?? null;
+    const place = (p: typeof trip.origin) =>
+      p ? { name: p.name, city: p.city, lat: p.lat, lng: p.lng } : null;
+    return {
+      loadCode: trip.loadCode,
+      lrNumber: trip.lrNumber,
+      loadStatus: trip.loadStatus,
+      trackingState: trip.trackingState,
+      outcome: trip.outcome,
+      vehicleNumber: trip.vehicleNumber,
+      origin: place(trip.origin),
+      destination: place(trip.destination),
+      milestones: trip.milestones,
+      promisedDeliveryAt: trip.promisedDeliveryAt,
+      eta: trip.eta && {
+        etaAt: trip.eta.etaAt,
+        basis: trip.eta.basis,
+        projectedDelayMin: trip.eta.projectedDelayMin,
+        remainingKm: trip.eta.remainingKm,
+        stale: trip.eta.stale,
+      },
+      etaToLoading: trip.etaToLoading,
+      position: trip.position && {
+        lat: trip.position.lat,
+        lng: trip.position.lng,
+        recordedAt: trip.position.recordedAt,
+        stale: trip.position.stale,
+      },
+      manualLocation: trip.manualLocation,
+      route: trip.route && { ...trip.route, encoding: 'google-polyline-5', polyline },
+      coveredKm: trip.coveredKm,
     };
   }
 
@@ -780,6 +880,17 @@ function tripView(trip: TripRow) {
     promisedDeliveryAt: trip.promised_delivery_at?.toISOString() ?? null,
     ewayBillNumber: trip.eway_bill_number,
     ewayBillExpiresAt: trip.eway_bill_expires_at?.toISOString() ?? null,
+    // What Tracking entered after a driver call (Scope of Work §5): the ETA to the loading point,
+    // and the truck's location — plot it when it is newer than `position`.
+    etaToLoading: etaToLoadingView(trip),
+    manualLocation: trip.manual_location
+      ? {
+          lat: trip.manual_location.lat,
+          lng: trip.manual_location.lng,
+          label: trip.manual_location.label,
+          recordedAt: trip.manual_location.setAt.toISOString(),
+        }
+      : null,
     // Trips created from the tracking screen carry no load; these say so and add what they hold.
     trackingOnly: Boolean(trip.created),
     ...(trip.created && {

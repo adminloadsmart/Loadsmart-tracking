@@ -75,6 +75,10 @@ export const MAIN_SCHEMA_SQL = `
   ALTER TABLE loads.load_postings ADD COLUMN IF NOT EXISTS customer_id uuid;
   ALTER TABLE loads.load_postings ADD COLUMN IF NOT EXISTS deliver_by_at timestamptz;
   ALTER TABLE loads.loads ADD COLUMN IF NOT EXISTS departed_drop_at timestamptz;
+  ALTER TABLE loads.loads ADD COLUMN IF NOT EXISTS manual_eta_at timestamptz;
+  ALTER TABLE loads.loads ADD COLUMN IF NOT EXISTS manual_eta_target varchar(12);
+  ALTER TABLE loads.loads ADD COLUMN IF NOT EXISTS manual_eta_set_at timestamptz;
+  ALTER TABLE loads.loads ADD COLUMN IF NOT EXISTS manual_location jsonb;
   ALTER TABLE loads.loads ADD COLUMN IF NOT EXISTS title text;
   ALTER TABLE loads.loads ADD COLUMN IF NOT EXISTS eway_bill_number varchar(50);
   ALTER TABLE loads.loads ADD COLUMN IF NOT EXISTS eway_bill_expires_at timestamptz;

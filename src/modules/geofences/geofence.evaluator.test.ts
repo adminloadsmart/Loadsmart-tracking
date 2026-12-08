@@ -125,10 +125,13 @@ describe('tripEventFor', () => {
     customerDeliveryPointId: DROP,
   };
 
-  it('entering the pickup is no longer the arrival: that waits for the stop (dwellEventFor)', () => {
-    for (const status of ['truck_assigned', 'in_transit_loading', 'reached_loading']) {
-      expect(tripEventFor(transition('enter'), status, points)).toBeNull();
+  it('entering the pickup on the approach is the arrival, at once', () => {
+    for (const status of ['truck_assigned', 'in_transit_loading']) {
+      expect(tripEventFor(transition('enter'), status, points)).toBe('trip.arrived_at_pickup');
     }
+    // Already there or past it: nothing more.
+    expect(tripEventFor(transition('enter'), 'reached_loading', points)).toBeNull();
+    expect(tripEventFor(transition('enter'), 'loaded', points)).toBeNull();
   });
 
   it('leaving the pickup once loading is confirmed is the departure', () => {
@@ -140,9 +143,9 @@ describe('tripEventFor', () => {
     expect(tripEventFor(transition('exit'), 'reached_loading', points)).toBeNull();
   });
 
-  it('entering the drop while in transit is announced at once, not yet the arrival', () => {
+  it('entering the drop while in transit is the arrival, at once', () => {
     expect(tripEventFor(transition('enter', dropFence), 'in_transit_unloading', points)).toBe(
-      'trip.entered_drop_geofence',
+      'trip.arrived_at_drop',
     );
     expect(tripEventFor(transition('enter', dropFence), 'truck_assigned', points)).toBeNull();
   });
@@ -164,7 +167,7 @@ describe('tripEventFor', () => {
     const ownDrop = { ...dropFence, loadingPointId: 'own-site', customerDeliveryPointId: null };
     const posted = { ...points, dropCustomerDeliveryPointId: null, dropLoadingPointId: 'own-site' };
     expect(tripEventFor(transition('enter', ownDrop), 'in_transit_unloading', posted)).toBe(
-      'trip.entered_drop_geofence',
+      'trip.arrived_at_drop',
     );
   });
 
@@ -349,7 +352,35 @@ describe('dwellEventFor', () => {
     kind: 'arrival' | 'detention',
     geofence: MainGeofence = plant,
     tripId: string | null = TRIP,
-  ): GeofenceDwell => ({ geofence, kind, t: T0, since: T0, lat: 30.9, lng: 75.85, tripId });
+    entered = false,
+  ): GeofenceDwell => ({
+    geofence,
+    kind,
+    t: T0,
+    since: T0,
+    lat: 30.9,
+    lng: 75.85,
+    tripId,
+    entered,
+  });
+
+  it('a load that arrived on entering is not arrived again by the stop; one first seen inside is', () => {
+    expect(
+      dwellEventFor(dwell('arrival', plant, TRIP, true), 'in_transit_loading', points),
+    ).toBeNull();
+    expect(
+      dwellEventFor(dwell('arrival', dropFence, TRIP, true), 'in_transit_unloading', points),
+    ).toBeNull();
+    expect(dwellEventFor(dwell('arrival', plant, TRIP, false), 'truck_assigned', points)).toEqual({
+      type: 'trip.arrived_at_pickup',
+      point: 'loading',
+    });
+    // Detention still counts on an entered visit.
+    expect(dwellEventFor(dwell('detention', plant, TRIP, true), 'loaded', points)).toEqual({
+      type: 'trip.detention_detected',
+      point: 'loading',
+    });
+  });
 
   it('an arrival at the pickup counts on the approach only', () => {
     for (const status of ['truck_assigned', 'in_transit_loading']) {
@@ -424,6 +455,8 @@ describe('trips created from the tracking screen', () => {
     lat: 30.9,
     lng: 75.85,
     tripId: TRIP,
+    // A created trip arrives after the stop even when it entered.
+    entered: true,
   });
 
   it('arrives at and departs the pickup while heading to it', () => {

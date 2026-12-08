@@ -5,6 +5,8 @@ export type {
   MainGeofence,
   MainGpsDeviceBinding,
   MainLoad,
+  MainManualEta,
+  MainManualLocation,
   MainPlace,
   MainTripPoints,
   MainVehicle,

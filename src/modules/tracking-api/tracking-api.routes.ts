@@ -3,6 +3,7 @@ import { validate } from '../../shared/middleware/validate.middleware';
 import { TrackingApiController } from './tracking-api.controller';
 import {
   createTripSchema,
+  tripDetailSchema,
   endTripSchema,
   listTripsSchema,
   timelineSchema,
@@ -31,7 +32,7 @@ export function createTrackingApiRoutes(controller: TrackingApiController): Rout
   router.post('/trips', validate(createTripSchema), controller.createTrip);
   // Static path before /:tripId so "summary" is never parsed as an id.
   router.get('/trips/summary', controller.tripsSummary);
-  router.get('/trips/:tripId', validate(tripParamsSchema), controller.trip);
+  router.get('/trips/:tripId', validate(tripDetailSchema), controller.trip);
   // Edit tracking: a created trip's truck, driver, destination or LR number.
   router.patch('/trips/:tripId', validate(updateTripSchema), controller.updateTrip);
   router.get('/trips/:tripId/route', validate(tripParamsSchema), controller.tripRoute);

@@ -29,6 +29,9 @@ export interface GeofenceMembership {
   arrivalAt?: number | null;
   /** Set once the detention has been raised for this visit. */
   detentionAt?: number | null;
+  /** This visit began with an enter (not a first sighting inside). A load has already arrived
+   *  then, so its arrival dwell is not raised again. Absent on older state: read as false. */
+  entered?: boolean;
   /** Fixes seen inside on this visit (a created trip completes on the second one at its drop). */
   fixes?: number;
   /** Last fix seen inside: where the truck is, and which trip it was on (for time-driven checks). */
@@ -72,6 +75,8 @@ export interface GeofenceDwell {
   lat: number;
   lng: number;
   tripId: string | null;
+  /** The visit began with an enter (GeofenceMembership.entered). */
+  entered: boolean;
 }
 
 /** Per vehicle: geofence id → membership. */
@@ -132,6 +137,7 @@ function reachedDwells(
     lat: membership.lat ?? 0,
     lng: membership.lng ?? 0,
     tripId: membership.tripId ?? null,
+    entered: membership.entered ?? false,
   };
   const stoppedSince = membership.stoppedSince ?? null;
   if (
@@ -221,6 +227,7 @@ export function evaluateVehicle(
         stoppedSince: stopped ? (wasInside ? (previous!.stoppedSince ?? fix.t) : fix.t) : null,
         arrivalAt: wasInside ? (previous!.arrivalAt ?? null) : null,
         detentionAt: wasInside ? (previous!.detentionAt ?? null) : null,
+        entered: wasInside ? (previous!.entered ?? false) : !!previous,
         fixes: wasInside ? (previous!.fixes ?? 1) + 1 : 1,
         lat: fix.lat,
         lng: fix.lng,
@@ -317,11 +324,13 @@ const towardsDropIn = (created: boolean): readonly string[] =>
 /**
  * The trip step a transition stands for, if any — only when the geofence is this trip's own
  * pickup / drop (tripPlaceOf), and only from the status the main backend moves on from:
+ * - enter a load's pickup geofence on the approach (truck_assigned / in_transit_loading)
+ *   → arrived at pickup, at once (Tracking Scope of Work, 7 Dec 2026 §5);
  * - leave the pickup's geofence once the load is loaded (still "loaded", or already
  *   in_transit_unloading) → departed pickup (LS_N_0026); a created trip departs while heading to
  *   it, and is on the road to its drop from then on;
- * - enter the drop's geofence while in_transit_unloading → entered the drop's geofence, sent at
- *   once ("will reach shortly"; the arrival itself waits, see dwellEventFor);
+ * - enter the drop's geofence while in_transit_unloading → a load has arrived at the drop, at
+ *   once; a created trip only announces it ("will reach shortly"; it arrives after the stop);
  * - leave it once there — before the E-POD or after (a delivered load is followed until then, see
  *   trips/trip-state isIndexed) → departed drop (ends unloading detention, LS_N_0032; completes
  *   the trip with the E-POD, LS_N_0033).
@@ -336,13 +345,18 @@ export function tripEventFor(
   const created = !!points.createdTrip;
   const place = tripPlaceOf(geofence, points);
   if (place === 'pickup') {
+    // A load reaches its loading point on entering the geofence (Tracking Scope of Work §5).
+    if (event === 'enter' && !created && isApproachStatus(loadStatus))
+      return 'trip.arrived_at_pickup';
     if (event === 'exit' && departsPickupFrom(created).includes(loadStatus))
       return 'trip.departed_pickup';
     return null;
   }
   if (place === 'drop') {
+    // …and its unloading point the same way. A created trip only announces it ("will reach
+    // shortly") and arrives after the stop (dwellEventFor).
     if (event === 'enter' && towardsDropIn(created).includes(loadStatus))
-      return 'trip.entered_drop_geofence';
+      return created ? 'trip.entered_drop_geofence' : 'trip.arrived_at_drop';
     if (event === 'exit' && AT_OR_PAST_DROP_STATUSES.includes(loadStatus))
       return 'trip.departed_drop';
     return null;
@@ -361,7 +375,9 @@ const AT_PICKUP_STATUSES: readonly string[] = [
 const AT_DROP_STATUSES: readonly string[] = [IN_TRANSIT_STATUS, 'reached_unloading'];
 
 /**
- * The trip step a dwell milestone stands for, if any — same linking rules as tripEventFor:
+ * The trip step a dwell milestone stands for, if any — same linking rules as tripEventFor. For a
+ * load the arrivals already came on entry, so an arrival dwell only moves one the truck was first
+ * seen inside (no enter was raised: it was parked at the plant when assigned):
  * - stopped inside the pickup's geofence for the arrival wait, on the approach
  *   (truck_assigned / in_transit_loading) → arrived at pickup (main moves it to reached_loading);
  * - stopped inside the drop's geofence for the arrival wait, while in_transit_unloading
@@ -377,6 +393,8 @@ export function dwellEventFor(
   const { geofence, kind } = dwell;
   const created = !!points.createdTrip;
   const place = tripPlaceOf(geofence, points);
+  // A load's visit that began with an enter arrived then (tripEventFor).
+  if (kind === 'arrival' && !created && dwell.entered) return null;
   if (place === 'pickup') {
     if (kind === 'arrival' && isApproachStatus(loadStatus)) {
       return { type: 'trip.arrived_at_pickup', point: 'loading' };

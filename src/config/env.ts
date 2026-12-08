@@ -110,7 +110,7 @@ export const env = {
   // Below this speed a truck counts as stopped.
   geofenceStopSpeedKmh: numberWithDefault('GEOFENCE_STOP_SPEED_KMH', 5),
   // trip.started: the truck has moved this far from where it was assigned (m)…
-  tripStartDistanceM: numberWithDefault('TRIP_START_DISTANCE_M', 1000),
+  tripStartDistanceM: numberWithDefault('TRIP_START_DISTANCE_M', 3000),
   // …and for SIM (coarse, 10-20 min apart) this many distinct pings must be that far.
   tripStartSimMinPings: numberWithDefault('TRIP_START_SIM_MIN_PINGS', 2),
   // A driver's SIM consent stays valid this long (months), for every load they are on.
@@ -135,6 +135,9 @@ export const env = {
   // Shared with the main loadsmart backend so this service can verify its access/driver tokens.
   // Optional until Phase 2 (driver socket auth) — nothing verifies tokens yet.
   jwtSecret: process.env.JWT_SECRET || undefined,
+  // Opens the public tracking link's code (shared/utils/tracking-link.ts). Must equal the main
+  // backend's TRACKING_LINK_SECRET; like there, it defaults to JWT_SECRET.
+  trackingLinkSecret: process.env.TRACKING_LINK_SECRET || process.env.JWT_SECRET || undefined,
   // Raw-payload archive (S3/MinIO). Optional until Phase 1 (archiver).
   s3Endpoint: process.env.S3_ENDPOINT || undefined,
   s3Bucket: process.env.S3_BUCKET || undefined,

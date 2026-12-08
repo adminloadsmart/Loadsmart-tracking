@@ -22,7 +22,7 @@ const STARTABLE_STATUS = 'truck_assigned';
 /**
  * `trip.started` (batch hook, beside the rules and the geofence check): once a load has a truck
  * (truck_assigned) and live fixes arrive, the first fix is where the truck was; when it is the
- * start distance away (1 km; for SIM, 2 distinct pings that far), the trip has started, and the
+ * start distance away (3 km; for SIM, 2 distinct pings that far), the trip has started, and the
  * main backend moves the load to "In transit to loading" (stage 4).
  *
  * Retry safety is the geofence module's: the event goes to Postgres first, once (the primary key
