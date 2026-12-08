@@ -18,6 +18,7 @@ import { createRoutesModule, RouteProvider } from './modules/routes';
 import { createTrackingApiModule } from './modules/tracking-api';
 import { createTokenBlocklist } from './shared/auth/token-blocklist';
 import { createStaffAuth } from './shared/middleware/staff-auth.middleware';
+import { createShareLinksModule } from './modules/share-links';
 
 /** Stands in for Intugine where it is not configured: only the consent status is read there. */
 const UNCONFIGURED_SIM_PROVIDER = new Proxy({} as SimProvider, {
@@ -52,6 +53,8 @@ export interface ContainerDeps {
   /** Intugine, for sending the SIM consent SMS again; without it the consent status is still shown. */
   simProvider?: SimProvider | null;
   simConsentOptions?: SimConsentOptions;
+  /** Frontend origin that serves public tracking links (`${base}/track/${token}`). */
+  publicTrackingBaseUrl?: string;
 }
 
 /**
@@ -90,8 +93,11 @@ export function buildContainer(deps: ContainerDeps): Container {
     ),
     !!deps.simProvider,
   );
+  const shareLinks = createShareLinksModule(deps.dataSource, deps.redis, trackingApi.service, {
+    publicBaseUrl: deps.publicTrackingBaseUrl ?? 'http://localhost:3000',
+  });
   return {
-    publicRouters: [],
+    publicRouters: [{ path: '/public', router: shareLinks.publicRouter }],
     authMiddleware: createStaffAuth({
       jwtSecret: deps.jwtSecret,
       isBlocked: createTokenBlocklist(deps.mainRedis, deps.logger),
@@ -101,6 +107,7 @@ export function buildContainer(deps: ContainerDeps): Container {
       { path: '', router: alerts.router },
       { path: '', router: routes.router },
       { path: '', router: createSimConsentRoutes(simConsent) },
+      { path: '', router: shareLinks.router },
     ],
   };
 }
