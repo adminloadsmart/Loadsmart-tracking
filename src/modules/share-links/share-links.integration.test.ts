@@ -63,7 +63,7 @@ describe.skipIf(!available)('public share links (real Postgres + Redis)', () => 
       { algorithm: 'HS256', expiresIn: 900 },
     );
   const auth = (req: request.Test, t = token()) => req.set('Authorization', `Bearer ${t}`);
-  const tokenOf = (url: string) => url.split('/t/')[1];
+  const tokenOf = (url: string) => url.split('/track/')[1];
 
   it('creates a link a logged-out visitor can open, without driver or customer data', async () => {
     const { loadId } = await seedLoad(ds, {
@@ -76,7 +76,7 @@ describe.skipIf(!available)('public share links (real Postgres + Redis)', () => 
 
     const created = await auth(request(app).post(`/v1/trips/${loadId}/share-links`));
     expect(created.status).toBe(201);
-    expect(created.body.data.url).toMatch(/^https:\/\/app\.example\.test\/t\/[A-Za-z0-9_-]{43}$/);
+    expect(created.body.data.url).toMatch(/^https:\/\/app\.example\.test\/track\/[A-Za-z0-9_-]{43}$/);
 
     // The same active link comes back on a second click.
     const again = await auth(request(app).post(`/v1/trips/${loadId}/share-links`));

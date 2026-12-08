@@ -53,7 +53,7 @@ export interface ContainerDeps {
   /** Intugine, for sending the SIM consent SMS again; without it the consent status is still shown. */
   simProvider?: SimProvider | null;
   simConsentOptions?: SimConsentOptions;
-  /** Frontend origin that serves public tracking links (`${base}/t/${token}`). */
+  /** Frontend origin that serves public tracking links (`${base}/track/${token}`). */
   publicTrackingBaseUrl?: string;
 }
 

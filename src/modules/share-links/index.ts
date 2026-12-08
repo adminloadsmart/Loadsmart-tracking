@@ -8,7 +8,7 @@ import { createPublicShareRoutes, createShareLinksRoutes } from './share-links.r
 import { ShareLinksService } from './share-links.service';
 
 export interface ShareLinksOptions {
-  /** The frontend origin that serves /t/:token. */
+  /** The frontend origin that serves /track/:token. */
   publicBaseUrl: string;
   perIpPerMinute?: number;
   perTokenPerMinute?: number;

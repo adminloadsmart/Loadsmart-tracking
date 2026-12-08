@@ -37,7 +37,7 @@ export const env = {
   // Express `trust proxy`: how many proxy hops (LB, ingress) sit in front of the api role, so
   // req.ip is the client's IP for the public share-link rate limits. 0 = none (direct).
   trustProxy: numberWithDefault('TRUST_PROXY', 0),
-  // Frontend origin serving public tracking links: a link is `${base}/t/${token}`.
+  // Frontend origin serving public tracking links: a link is `${base}/track/${token}`.
   publicTrackingBaseUrl:
     nodeEnv === 'production'
       ? required('PUBLIC_TRACKING_BASE_URL')

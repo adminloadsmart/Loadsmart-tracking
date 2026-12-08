@@ -110,7 +110,7 @@ export class ShareLinksService {
     private readonly tracking: Pick<TrackingApiService, 'trip' | 'tripRoute' | 'tripTrack'>,
     private readonly trips: Pick<TrackingApiRepository, 'findTrip'>,
     private readonly redis: Redis,
-    /** Where the frontend serves the public page; a link is `${base}/t/${token}`. */
+    /** Where the frontend serves the public page; a link is `${base}/track/${token}`. */
     private readonly publicBaseUrl: string,
   ) {}
 
@@ -118,7 +118,7 @@ export class ShareLinksService {
     return {
       id: row.id,
       tripId: row.trip_id,
-      url: `${this.publicBaseUrl.replace(/\/+$/, '')}/t/${row.token}`,
+      url: `${this.publicBaseUrl.replace(/\/+$/, '')}/track/${row.token}`,
       token: row.token,
       createdAt: new Date(row.created_at).toISOString(),
       createdBy: row.created_by,
