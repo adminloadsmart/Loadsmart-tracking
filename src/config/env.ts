@@ -135,9 +135,6 @@ export const env = {
   // Shared with the main loadsmart backend so this service can verify its access/driver tokens.
   // Optional until Phase 2 (driver socket auth) — nothing verifies tokens yet.
   jwtSecret: process.env.JWT_SECRET || undefined,
-  // Opens the public tracking link's code (shared/utils/tracking-link.ts). Must equal the main
-  // backend's TRACKING_LINK_SECRET; like there, it defaults to JWT_SECRET.
-  trackingLinkSecret: process.env.TRACKING_LINK_SECRET || process.env.JWT_SECRET || undefined,
   // Raw-payload archive (S3/MinIO). Optional until Phase 1 (archiver).
   s3Endpoint: process.env.S3_ENDPOINT || undefined,
   s3Bucket: process.env.S3_BUCKET || undefined,

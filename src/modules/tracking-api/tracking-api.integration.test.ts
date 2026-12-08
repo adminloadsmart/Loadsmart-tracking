@@ -25,7 +25,6 @@ import { createPointsModule, NormalizedPoint } from '../points';
 import { seedLoad, updateLoad } from '../../__tests__/support/main-schema';
 import { createTripsModule } from '../trips';
 import { createTrackingApiModule } from './index';
-import { trackingCodeOf } from '../../shared/utils/tracking-link';
 
 const available = await infraAvailable();
 const SECRET = 'integration-test-secret-integration-test';
@@ -89,7 +88,6 @@ describe.skipIf(!available)('tracking read API + /live (real Redis + Postgres)',
         redis,
         mainRedis: redis,
         jwtSecret: SECRET,
-        trackingLinkSecret: SECRET,
         logger: silentLogger,
       }),
     );
@@ -266,7 +264,7 @@ describe.skipIf(!available)('tracking read API + /live (real Redis + Postgres)',
     expect(list.body.data.trips.map((t: { tripId: string }) => t.tripId)).toContain(a.tripId);
   });
 
-  it("shows Tracking's entries (revised ETA, entered location) and opens on the public link", async () => {
+  it("shows Tracking's entries (revised ETA, entered location)", async () => {
     const a = await seedTrip(TENANT_A, 'MH12AA0010');
     await drive(a, TENANT_A, 3);
     const enteredAt = new Date(Date.now() + 60_000);
@@ -292,18 +290,6 @@ describe.skipIf(!available)('tracking read API + /live (real Redis + Postgres)',
       position: { lat: expect.any(Number), address: null },
     });
     expect(trip.body.data.eta).toBeTruthy();
-
-    const code = trackingCodeOf(a.tripId, SECRET);
-    const open = await request(app).get(`/v1/public/track/${code}`);
-    expect(open.status).toBe(200);
-    expect(open.body.data).toMatchObject({
-      loadCode: 'LOAD-MH12AA0010',
-      manualLocation: { label: 'Nashik toll' },
-    });
-    // No people or phone numbers on the public page.
-    expect(open.body.data).not.toHaveProperty('driverPhone');
-    expect(open.body.data).not.toHaveProperty('driverName');
-    expect((await request(app).get('/v1/public/track/not-a-code')).status).toBe(404);
   });
 
   it('track: simplified polyline vs full playback points', async () => {

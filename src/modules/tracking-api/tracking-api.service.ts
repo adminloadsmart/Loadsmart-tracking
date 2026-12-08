@@ -1,5 +1,4 @@
 import type { TenantScope } from '../../shared/auth/staff-token';
-import { trackingCodeOf } from '../../shared/utils/tracking-link';
 import { ConflictError, NotFoundError, ValidationError } from '../../shared/errors';
 import type { AddressResolver } from '../geocoding';
 import type { PointSource } from '../points';
@@ -258,12 +257,6 @@ export class TrackingApiService {
     private readonly readSimEta: ((tripId: string) => Promise<SimProviderEta | null>) | null = null,
   ) {}
 
-  /** The secret the public tracking link is signed with (the backend's TRACKING_LINK_SECRET). */
-  private trackingLinkSecret: string | null = null;
-  setTrackingLinkSecret(secret: string): void {
-    this.trackingLinkSecret = secret;
-  }
-
   /** Our ETA; when we can't work one out (no route, say), Intugine's for a SIM trip on its way;
    *  failing both, the revised ETA Tracking entered after a call (a FASTag-only load has no other). */
   private async etaWithSimFallback(trip: TripRow, own: EtaView | null): Promise<EtaView | null> {
@@ -465,53 +458,6 @@ export class TrackingApiService {
             : null,
       eta,
       driverChanges: driverChanges.map(driverChangeView),
-      // The public tracking link's code ({site}/track/{code}): for whoever may see this trip.
-      trackingCode: this.trackingLinkSecret
-        ? trackingCodeOf(trip.id, this.trackingLinkSecret)
-        : null,
-    };
-  }
-
-  /** The public tracking page (no login, a signed link): where the truck is and when it arrives,
-   *  without phone numbers, people or money. Positions come without an address (no paid lookup
-   *  for a public page); a place Tracking entered carries its name. */
-  async publicTrip(tripId: string) {
-    const [trip, routes] = await Promise.all([
-      this.trip({ allTenants: true }, tripId, { address: false }),
-      this.repository.currentRoutes([tripId]),
-    ]);
-    // The road the truck is meant to take, for the shared link's map (google-polyline-5).
-    const polyline = routes.get(tripId)?.polyline ?? null;
-    const place = (p: typeof trip.origin) =>
-      p ? { name: p.name, city: p.city, lat: p.lat, lng: p.lng } : null;
-    return {
-      loadCode: trip.loadCode,
-      lrNumber: trip.lrNumber,
-      loadStatus: trip.loadStatus,
-      trackingState: trip.trackingState,
-      outcome: trip.outcome,
-      vehicleNumber: trip.vehicleNumber,
-      origin: place(trip.origin),
-      destination: place(trip.destination),
-      milestones: trip.milestones,
-      promisedDeliveryAt: trip.promisedDeliveryAt,
-      eta: trip.eta && {
-        etaAt: trip.eta.etaAt,
-        basis: trip.eta.basis,
-        projectedDelayMin: trip.eta.projectedDelayMin,
-        remainingKm: trip.eta.remainingKm,
-        stale: trip.eta.stale,
-      },
-      etaToLoading: trip.etaToLoading,
-      position: trip.position && {
-        lat: trip.position.lat,
-        lng: trip.position.lng,
-        recordedAt: trip.position.recordedAt,
-        stale: trip.position.stale,
-      },
-      manualLocation: trip.manualLocation,
-      route: trip.route && { ...trip.route, encoding: 'google-polyline-5', polyline },
-      coveredKm: trip.coveredKm,
     };
   }
 

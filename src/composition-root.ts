@@ -15,7 +15,7 @@ import {
 } from './modules/ingest-sim';
 import { MainDataRepository } from './modules/main-data';
 import { createRoutesModule, RouteProvider } from './modules/routes';
-import { createPublicTrackingRouter, createTrackingApiModule } from './modules/tracking-api';
+import { createTrackingApiModule } from './modules/tracking-api';
 import { createTokenBlocklist } from './shared/auth/token-blocklist';
 import { createStaffAuth } from './shared/middleware/staff-auth.middleware';
 
@@ -45,8 +45,6 @@ export interface ContainerDeps {
   /** The main backend's Redis (access-token blocklist). */
   mainRedis: Redis;
   jwtSecret: string;
-  /** Opens public tracking link codes; the public page is off without it. */
-  trackingLinkSecret?: string;
   logger: Logger;
   googleMapsApiKey?: string;
   /** Test override for route planning (fixture provider). */
@@ -92,17 +90,8 @@ export function buildContainer(deps: ContainerDeps): Container {
     ),
     !!deps.simProvider,
   );
-  if (deps.trackingLinkSecret) trackingApi.service.setTrackingLinkSecret(deps.trackingLinkSecret);
   return {
-    // The public tracking link (no login): the shipper portal, WhatsApp and the console open it.
-    publicRouters: deps.trackingLinkSecret
-      ? [
-          {
-            path: '/public',
-            router: createPublicTrackingRouter(trackingApi.service, deps.trackingLinkSecret),
-          },
-        ]
-      : [],
+    publicRouters: [],
     authMiddleware: createStaffAuth({
       jwtSecret: deps.jwtSecret,
       isBlocked: createTokenBlocklist(deps.mainRedis, deps.logger),

@@ -1,4 +1,3 @@
-import type { Router } from 'express';
 import type Redis from 'ioredis';
 import { DataSource } from 'typeorm';
 import type { AddressResolver } from '../geocoding';
@@ -6,8 +5,6 @@ import { GoogleGeocoder } from '../routes/google.client';
 import { VehicleStateStore } from '../processing/vehicle-state.store';
 import { RedisSimEtas } from '../ingest-sim/sim-eta';
 import { readLiveEta } from './live-eta';
-import { PublicTrackingController } from './public-tracking.controller';
-import { createPublicTrackingRoutes } from './public-tracking.routes';
 import { TrackingApiController } from './tracking-api.controller';
 import { TrackingApiRepository } from './tracking-api.repository';
 import { createTrackingApiRoutes } from './tracking-api.routes';
@@ -30,14 +27,6 @@ export function createTrackingApiModule(
     (tripId) => simEtas.read(tripId),
   );
   return { service, router: createTrackingApiRoutes(new TrackingApiController(service)) };
-}
-
-/** The public tracking link router (GET /track/:code), signed with the backend's secret. */
-export function createPublicTrackingRouter(
-  service: Pick<TrackingApiService, 'publicTrip'>,
-  secret: string,
-): Router {
-  return createPublicTrackingRoutes(new PublicTrackingController(service, secret));
 }
 
 export { toPositionView } from './tracking-api.service';
