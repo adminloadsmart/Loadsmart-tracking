@@ -58,11 +58,14 @@ export const MAIN_SCHEMA_SQL = `
   ALTER TABLE loads.loads DROP COLUMN IF EXISTS source_type;
   ALTER TABLE loads.loads ADD COLUMN IF NOT EXISTS posting_type text NOT NULL DEFAULT 'own_fleet';
   ALTER TABLE loads.loads ADD COLUMN IF NOT EXISTS route text;
+  ALTER TABLE loads.loads ADD COLUMN IF NOT EXISTS created_at timestamptz NOT NULL DEFAULT now();
   ALTER TABLE loads.loads ADD COLUMN IF NOT EXISTS pod_status text;
   ALTER TABLE loads.loads ADD COLUMN IF NOT EXISTS planned_capacity_tonnes numeric;
   ALTER TABLE loads.loads ADD COLUMN IF NOT EXISTS posting_id uuid;
   ALTER TABLE loads.loads ADD COLUMN IF NOT EXISTS truck_assigned_at timestamptz;
   ALTER TABLE loads.loads ADD COLUMN IF NOT EXISTS in_transit_loading_at timestamptz;
+  -- A loading point changed on the load itself (main's LoadLoadingPointOverride).
+  ALTER TABLE loads.loads ADD COLUMN IF NOT EXISTS loading_point_id uuid;
   DO $$ BEGIN
     CREATE TYPE loads.loads_tracking_source_enum AS ENUM ('gps', 'driver_app', 'sim', 'fastag');
   EXCEPTION WHEN duplicate_object THEN NULL; END $$;
@@ -73,6 +76,10 @@ export const MAIN_SCHEMA_SQL = `
   ALTER TABLE loads.load_postings ADD COLUMN IF NOT EXISTS customer_id uuid;
   ALTER TABLE loads.load_postings ADD COLUMN IF NOT EXISTS deliver_by_at timestamptz;
   ALTER TABLE loads.loads ADD COLUMN IF NOT EXISTS departed_drop_at timestamptz;
+  ALTER TABLE loads.loads ADD COLUMN IF NOT EXISTS manual_eta_at timestamptz;
+  ALTER TABLE loads.loads ADD COLUMN IF NOT EXISTS manual_eta_target varchar(12);
+  ALTER TABLE loads.loads ADD COLUMN IF NOT EXISTS manual_eta_set_at timestamptz;
+  ALTER TABLE loads.loads ADD COLUMN IF NOT EXISTS manual_location jsonb;
   ALTER TABLE loads.loads ADD COLUMN IF NOT EXISTS title text;
   ALTER TABLE loads.loads ADD COLUMN IF NOT EXISTS eway_bill_number varchar(50);
   ALTER TABLE loads.loads ADD COLUMN IF NOT EXISTS eway_bill_expires_at timestamptz;

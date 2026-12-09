@@ -80,6 +80,10 @@ export const locationRowSchema = z.object({
   through: z.string().nullish(),
   tracking_type: z.string().nullish(),
   distance_remained: z.number().nullish(),
+  /** Intugine's own ETA from this location: `createdAt` + `time_remained` (OSM car time, no halts). */
+  curr_ETA: z.string().nullish(),
+  /** Seconds of driving Intugine expects from this location to the drop. */
+  time_remained: z.number().nullish(),
 });
 export type LocationRow = z.infer<typeof locationRowSchema>;
 

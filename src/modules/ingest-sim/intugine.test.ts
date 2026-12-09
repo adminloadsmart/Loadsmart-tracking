@@ -183,7 +183,6 @@ describe('IntugineClient', () => {
       srcName: 'Plant',
       dest: [16.81, 81.53],
       destName: 'Depot',
-      truckNumber: 'MH42BF0711',
       invoice: 'LD-1',
       loadId: 'load-uuid',
     });
@@ -195,10 +194,10 @@ describe('IntugineClient', () => {
     expect(body).toMatchObject({
       tel: '9876543210',
       src: ['18.78', '74.27'],
-      truck_number: 'MH42BF0711',
       invoice: 'LD-1',
       custom_load_id: 'load-uuid',
     });
+    expect(body).not.toHaveProperty('truck_number');
   });
 
   it('reads the end-trip message and surfaces HTTP failures', async () => {

@@ -22,7 +22,7 @@ import { buildContainer } from '../../composition-root';
 import { allPointStreamKeys } from '../../streams/partitioner';
 import { createLiveModule, createLivePublisher } from '../live';
 import { createPointsModule, NormalizedPoint } from '../points';
-import { seedLoad } from '../../__tests__/support/main-schema';
+import { seedLoad, updateLoad } from '../../__tests__/support/main-schema';
 import { createTripsModule } from '../trips';
 import { createTrackingApiModule } from './index';
 
@@ -262,6 +262,34 @@ describe.skipIf(!available)('tracking read API + /live (real Redis + Postgres)',
 
     const list = await get('/v1/trips?state=active');
     expect(list.body.data.trips.map((t: { tripId: string }) => t.tripId)).toContain(a.tripId);
+  });
+
+  it("shows Tracking's entries (revised ETA, entered location)", async () => {
+    const a = await seedTrip(TENANT_A, 'MH12AA0010');
+    await drive(a, TENANT_A, 3);
+    const enteredAt = new Date(Date.now() + 60_000);
+    await updateLoad(ds, a.tripId, {
+      manual_eta_at: new Date(Date.now() + 6 * 3_600_000),
+      manual_eta_target: 'unloading',
+      manual_eta_set_at: new Date(),
+      manual_location: JSON.stringify({
+        lat: 19.99,
+        lng: 73.78,
+        label: 'Nashik toll',
+        placeId: 'p-1',
+        setBy: 'u-1',
+        setAt: enteredAt.toISOString(),
+      }),
+    });
+
+    const trip = await get(`/v1/trips/${a.tripId}?address=false`);
+    expect(trip.status).toBe(200);
+    expect(trip.body.data).toMatchObject({
+      manualLocation: { lat: 19.99, lng: 73.78, label: 'Nashik toll' },
+      etaToLoading: null,
+      position: { lat: expect.any(Number), address: null },
+    });
+    expect(trip.body.data.eta).toBeTruthy();
   });
 
   it('track: simplified polyline vs full playback points', async () => {

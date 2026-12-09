@@ -1,4 +1,11 @@
-import type { ConsentUpdate, NewSimTrip, SimTripRow, SimTripStore } from './sim-trip.repository';
+import {
+  FIRST_RECHECK_MS,
+  isFirstRecheck,
+  type ConsentUpdate,
+  type NewSimTrip,
+  type SimTripRow,
+  type SimTripStore,
+} from './sim-trip.repository';
 
 /** In-memory SimTripStore for tests. */
 export class MemoryStore implements SimTripStore {
@@ -83,7 +90,9 @@ export class MemoryStore implements SimTripStore {
     return this.rows.filter(
       (r) =>
         r.state === 'awaiting_consent' &&
-        (!r.consentLastCheckedAt || now.getTime() - r.consentLastCheckedAt.getTime() >= intervalMs),
+        (!r.consentLastCheckedAt ||
+          now.getTime() - r.consentLastCheckedAt.getTime() >=
+            (isFirstRecheck(r) ? Math.min(FIRST_RECHECK_MS, intervalMs) : intervalMs)),
     );
   }
 

@@ -11,6 +11,12 @@ export type TripListState = (typeof TRIP_LIST_STATES)[number];
 
 export const tripParamsSchema = z.object({ params: z.object({ tripId: z.uuid() }) });
 
+/** GET /trips/:tripId — `address=false` skips the reverse geocode (the console asks only on refresh). */
+export const tripDetailSchema = z.object({
+  params: z.object({ tripId: z.uuid() }),
+  query: z.object({ address: z.enum(['true', 'false']).default('true') }),
+});
+
 export const timelineSchema = z.object({
   params: z.object({ vehicleId: z.uuid() }),
   query: z.object({

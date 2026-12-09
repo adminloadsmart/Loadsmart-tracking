@@ -27,6 +27,8 @@ export { SimConsentApiService, createSimConsentRoutes } from './sim-consent.api'
 export { addMonths, applyObservation, isConsentValid } from './sim-consent.record';
 export type { ConsentRecord, SimConsentView } from './sim-consent.record';
 export { SimTripRepository } from './sim-trip.repository';
+export { RedisSimEtas, simEtaKey, latestSimProviderEta, simProviderEtaOf } from './sim-eta';
+export type { SimEtaStore, SimProviderEta } from './sim-eta';
 export type {
   ConsentUpdate,
   NewSimTrip,

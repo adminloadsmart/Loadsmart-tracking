@@ -18,10 +18,12 @@ import { allPointStreamKeys } from '../../streams/partitioner';
 import { createPointsModule, NormalizedPoint } from '../points';
 import { createRulesModule } from '../rules';
 import { seedLoad } from '../../__tests__/support/main-schema';
+import { MainDataRepository } from '../main-data';
 import { createTripsModule } from '../trips';
 import type { Geocoder, RouteProvider } from './google.client';
 import { encodePolyline } from './route-geometry';
 import { createRoutesModule } from './index';
+import { RedisSimEtas } from '../ingest-sim/sim-eta';
 
 const available = await infraAvailable();
 const SECRET = 'integration-test-secret-integration-test';
@@ -243,6 +245,105 @@ describe.skipIf(!available)('routes, DELAY-GPS and DEV-GPS end to end (fixture G
     expect(['warning', 'critical']).toContain(alert.severity);
   });
 
+  it("plans again from the new plant when the load's loading point is changed", async () => {
+    const seeded = await seedLoad(ds, {
+      tenantId: TENANT,
+      code: 'LOAD-MOVED',
+      status: 'truck_assigned',
+      registrationNumber: 'UK07AB0002',
+      startedAt: new Date(Date.now() - 10 * 60_000),
+      origin: { lat: 28.6, lng: 77.2 },
+      destination: {
+        location: 'ACME DC',
+        address: 'NH-58',
+        city: 'Roorkee',
+        state: 'UK',
+        pinCode: '247667',
+      },
+    });
+    await trips.watcher.poll();
+    expect(await routes.planner.planPending()).toBe(1);
+    const routed = () =>
+      ds.query(
+        `SELECT version, loading_point_id FROM tracking.trip_routes WHERE trip_id = $1 ORDER BY version`,
+        [seeded.loadId],
+      );
+    expect(await routed()).toEqual([{ version: 1, loading_point_id: seeded.loadingPointId }]);
+
+    // The shipper picks another plant on the load page (main: PATCH /loads/:id/loading-point).
+    const newPoint = randomUUID();
+    await ds.query(
+      `INSERT INTO masters.loading_points (id, tenant_id, title, address_line_1, city, state, pin_code, latitude, longitude)
+       VALUES ($1, $2, 'Plant 2', 'Plot 9', 'Delhi', 'DL', '110002', 28.7, 77.3)`,
+      [newPoint, TENANT],
+    );
+    await ds.query(
+      `UPDATE loads.loads SET loading_point_id = $2, updated_at = now() WHERE id = $1`,
+      [seeded.loadId, newPoint],
+    );
+
+    // Tracking reads the load's own point (trip view, geofence matching) ...
+    const mainData = new MainDataRepository(ds);
+    expect((await mainData.load(null, seeded.loadId))?.loadingPointId).toBe(newPoint);
+    expect(
+      (await mainData.tripPoints([seeded.loadId])).get(seeded.loadId)?.pickupLoadingPointId,
+    ).toBe(newPoint);
+    // ... and plans the route again from it, once.
+    expect(await routes.planner.planPending()).toBe(1);
+    expect(await routed()).toEqual([{ version: 1, loading_point_id: newPoint }]);
+    expect(await routes.planner.planPending()).toBe(0);
+  });
+
+  it('follows a changed unloading point: re-plans before the plant, routes on once on the road', async () => {
+    const newDrop = async () => {
+      const id = randomUUID();
+      await ds.query(
+        `INSERT INTO customers.customer_delivery_points
+           (id, tenant_id, customer_id, location, address_line_1, city, state, pin_code, latitude, longitude)
+         SELECT $1, tenant_id, customer_id, 'Haridwar DC', 'SIDCUL', 'Haridwar', 'UK', '249403', 29.9, 78.1
+         FROM customers.customer_delivery_points LIMIT 1`,
+        [id],
+      );
+      return id;
+    };
+    const moveDrop = async (loadId: string, dropId: string) => {
+      await ds.query(
+        `UPDATE loads.requisitions r SET customer_delivery_point_id = $2
+         FROM loads.loads l WHERE l.id = $1 AND r.id = l.requisition_id`,
+        [loadId, dropId],
+      );
+      await ds.query(`UPDATE loads.loads SET updated_at = now() WHERE id = $1`, [loadId]);
+    };
+    const routed = (tripId: string) =>
+      ds.query(
+        `SELECT version, delivery_point_id FROM tracking.trip_routes WHERE trip_id = $1 ORDER BY version`,
+        [tripId],
+      );
+
+    // Before the truck leaves the plant: planned again from scratch.
+    const atPlant = await setup(600, 30, 'truck_assigned');
+    expect(await routes.planner.planPending()).toBe(1);
+    expect(await routed(atPlant.tripId)).toEqual([{ version: 1, delivery_point_id: atPlant.drop }]);
+    const drop1 = await newDrop();
+    await moveDrop(atPlant.tripId, drop1);
+    expect(await routes.planner.planPending()).toBe(1);
+    expect(await routed(atPlant.tripId)).toEqual([{ version: 1, delivery_point_id: drop1 }]);
+    await truncateTrackingTables(ds);
+
+    // On the road: the planned route stays and a new version runs from the latest point.
+    const onRoad = await setup(600, 60);
+    expect(await routes.planner.planPending()).toBe(1);
+    await feed(onRoad, [{ minAgo: 1, alongM: 30_000 }]);
+    const drop2 = await newDrop();
+    await moveDrop(onRoad.tripId, drop2);
+    expect(await routes.planner.planPending()).toBe(1);
+    expect(await routed(onRoad.tripId)).toEqual([
+      { version: 1, delivery_point_id: onRoad.drop },
+      { version: 2, delivery_point_id: drop2 },
+    ]);
+    expect(await routes.planner.planPending()).toBe(0); // routed once
+  });
+
   it('refreshes the ETA every minute but still raises DELAY only after 2 evaluations 15 min apart', async () => {
     const trip = await setup(60, 180);
     await routes.planner.planPending();
@@ -284,6 +385,85 @@ describe.skipIf(!available)('routes, DELAY-GPS and DEV-GPS end to end (fixture G
       .set('Authorization', `Bearer ${token()}`);
     expect(view.body.data.eta).toMatchObject({ stale: false, stage: null });
     expect(view.body.data.eta.remainingKm).toBeCloseTo(111.2 - 32, 0);
+  });
+
+  it('a route planned after the SIM fixes: progress rebuilt from them, stale ETA and km covered shown', async () => {
+    const trip = await setup(600, 480);
+    // SIM fixes every 20 min from 7 h to 3 h ago (0 → 40 km), before the trip had any route.
+    await feed(
+      trip,
+      Array.from({ length: 13 }, (_, i) => ({ minAgo: 420 - i * 20, alongM: i * 3_333 })),
+      'sim',
+    );
+    const before = await request(app)
+      .get(`/v1/trips/${trip.tripId}`)
+      .set('Authorization', `Bearer ${token()}`);
+    expect(before.body.data).toMatchObject({ eta: null, coveredKm: null, route: null });
+    // No route: km covered is the filtered SIM distance (straight lines, ~40 km).
+    expect(before.body.data.distanceKmBySource.sim).toBeCloseTo(40, 0);
+
+    await routes.planner.planPending();
+    // The processor cached "no route" while the fixes came in; that cache lives 60 s.
+    routes.store.invalidate(trip.tripId);
+    await rules.tick(Date.now());
+    const after = await request(app)
+      .get(`/v1/trips/${trip.tripId}`)
+      .set('Authorization', `Bearer ${token()}`);
+    // The last fix is 3 h old: the ETA is the estimate from the last known progress, marked stale.
+    expect(after.body.data.eta).toMatchObject({ stale: true });
+    expect(after.body.data.eta.remainingKm).toBeCloseTo(111.2 - 40, 0);
+    expect(after.body.data.coveredKm).toBeCloseTo(40, 0);
+
+    // Live fixes carry on from the rebuilt progress; a fresh one clears the stale mark.
+    await feed(trip, [{ minAgo: 1, alongM: 50_000 }], 'sim');
+    await rules.tick(Date.now() + 2 * 60_000);
+    const live = await request(app)
+      .get(`/v1/trips/${trip.tripId}`)
+      .set('Authorization', `Bearer ${token()}`);
+    expect(live.body.data.eta).toMatchObject({ stale: false });
+    expect(live.body.data.coveredKm).toBeCloseTo(50, 0);
+  });
+
+  it("no ETA of our own: a SIM trip shows Intugine's, until ours exists or the truck reaches the drop", async () => {
+    const trip = await setup(600, 120);
+    const view = async () =>
+      (await request(app).get(`/v1/trips/${trip.tripId}`).set('Authorization', `Bearer ${token()}`))
+        .body.data;
+    const etaAtMs = Date.now() + 5 * 3_600_000;
+    await new RedisSimEtas(redis).save(trip.tripId, {
+      etaAtMs,
+      asOfMs: Date.now() - 10 * 60_000,
+      distanceRemainedM: 150_000,
+      timeRemainedS: 5 * 3600,
+    });
+
+    // No route of ours: Intugine's ETA.
+    expect((await view()).eta).toMatchObject({
+      basis: 'sim_provider',
+      etaAt: new Date(etaAtMs).toISOString(),
+      remainingKm: 150,
+      speedKmh: 30,
+      stale: false,
+    });
+    const listed = await request(app).get('/v1/trips').set('Authorization', `Bearer ${token()}`);
+    expect(
+      listed.body.data.trips.find((t: { tripId: string }) => t.tripId === trip.tripId).eta,
+    ).toMatchObject({ basis: 'sim_provider' });
+
+    // Ours, once worked out, wins.
+    await routes.planner.planPending();
+    routes.store.invalidate(trip.tripId);
+    await feed(trip, [{ minAgo: 2, alongM: 20_000 }], 'sim');
+    await rules.tick(Date.now());
+    expect((await view()).eta.basis).not.toBe('sim_provider');
+
+    // At the drop, no ETA from Intugine (ours stops there too).
+    await redis.del(`trk:trip:${trip.tripId}:eta`);
+    await ds.query(
+      `UPDATE loads.loads SET status = 'reached_unloading', reached_delivery_point_at = now() WHERE id = $1`,
+      [trip.tripId],
+    );
+    expect((await view()).eta).toBeNull();
   });
 
   it('pre-transit: a truck_assigned trip gets a delivery ETA (approach + dwell + route), no alerts', async () => {

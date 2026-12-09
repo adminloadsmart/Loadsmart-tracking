@@ -26,7 +26,6 @@ export interface StartTripInput {
   dest: [number, number];
   destName: string;
   destAddress?: string;
-  truckNumber: string;
   /** Our load code. */
   invoice: string;
   /** Our load id, sent as custom_load_id so a trip can be found again if the response is lost. */
@@ -103,7 +102,6 @@ export class IntugineClient implements SimProvider {
       dest: input.dest.map(String),
       destname: input.destName,
       destaddress: input.destAddress ?? input.destName,
-      truck_number: input.truckNumber,
       invoice: input.invoice,
       custom_load_id: input.loadId,
       ...(input.etaTimeMs ? { eta_time: input.etaTimeMs } : {}),

@@ -20,6 +20,7 @@ import { progressGpsRule } from './rules/progress-gps.rule';
 import { DelayMonitor } from './delay.monitor';
 import { PreTransitEtaMonitor } from './pre-transit-eta';
 import { SignalLossMonitor } from './signal-loss.monitor';
+import { OpsAlertsMonitor, type SimConsentLookup } from './ops-alerts.monitor';
 import type { FixRule } from './rule.types';
 
 /** Fix-driven rules active today (docs/rules.md). Device and SIM rules join as their sources land. */
@@ -44,8 +45,9 @@ export function createRulesModule(deps: {
   logger: Logger;
   /** Routes (planned/approved) — enables DEV-GPS and DELAY-GPS. */
   routes?: { repository: RoutesRepository; store: RouteStore };
-  /** SIM trips — enables INACT-SIM (silence only matters while SIM is running for the trip). */
-  simTrips?: SimTripLookup;
+  /** SIM trips — enables INACT-SIM (silence only matters while SIM is running for the trip) and
+   *  CONSENT-SIM (consent still not given). */
+  simTrips?: SimTripLookup & SimConsentLookup;
 }) {
   const repository = new RulesRepository(deps.dataSource);
   const engine = new RuleEngine(
@@ -100,6 +102,15 @@ export function createRulesModule(deps: {
         deps.logger,
       )
     : null;
+  // Loadsmart Tracking's alerts: SIM consent pending, e-way bill expiring before the ETA.
+  const opsAlerts = new OpsAlertsMonitor(
+    deps.redis,
+    mainData,
+    repository,
+    engine,
+    deps.logger,
+    deps.simTrips ?? null,
+  );
   return {
     repository,
     engine,
@@ -118,6 +129,7 @@ export function createRulesModule(deps: {
       if (delay) await step('delay', async () => publishAlerts(await delay.tick(nowMs)));
       if (preTransitEta) await step('pre-transit-eta', () => preTransitEta.tick(nowMs));
       await step('signal-loss', () => signalLoss.tick(nowMs));
+      await step('ops-alerts', async () => publishAlerts(await opsAlerts.tick(nowMs)));
     },
   };
 }

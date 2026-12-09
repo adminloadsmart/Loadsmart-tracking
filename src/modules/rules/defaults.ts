@@ -22,10 +22,11 @@ const DELAY_PARAMS: RuleDefaults['params'] = {
   minPace: 1, // pace factor bounds (1 = as fast as Google's car time, no stops)
   maxPace: 8,
   fallbackKmPerDay: 350, // promised = start + route km / 350 km per day when not given
-  warningDelayMin: 60,
+  // Tracking Scope of Work §9: "Delayed" as soon as the ETA passes the promised time.
+  warningDelayMin: 1,
   criticalDelayMin: 240,
-  clearDelayMin: 30,
-  consecutive: 2, // evaluations needed to raise and to clear
+  clearDelayMin: 1, // the ETA is back before the promised time
+  consecutive: 1, // evaluations needed to raise and to clear
   staleAfterMin: 60, // last fix older → keep the last ETA, marked stale
   maxSnapDistanceM: 5000, // fixes further from the route don't move progress
   // LS_N_0030 notice (main backend "delivery will be late"):
@@ -166,6 +167,23 @@ export const RULE_DEFAULTS: Partial<Record<RuleId, RuleDefaults>> = {
   },
   // SIM (rule sheet, docs/simrules.md): no ping for 60 min (about 4 missed polls). Medium: a phone
   // off at night or in a dead zone is common.
+  // Tracking Scope of Work §9: the driver has not given SIM consent 2 h after it was asked (the
+  // memo accepted — Truck assigned). Closes once consent is given or SIM stops for the load.
+  'CONSENT-SIM': {
+    enabled: true,
+    audience: ['loadsmart_ops', 'trip_ops'],
+    params: {
+      alertAfterMin: 120,
+    },
+  },
+  // The e-way bill expires before the ETA to the drop (critical once it has expired on the road).
+  'EWAY-EXPIRY': {
+    enabled: true,
+    audience: ['loadsmart_ops', 'trip_ops', 'shipper'],
+    params: {
+      marginMin: 0, // alert when expiry < ETA + this
+    },
+  },
   'INACT-SIM': {
     enabled: true,
     audience: ['trip_ops', 'shipper'],

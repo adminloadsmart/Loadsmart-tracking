@@ -80,8 +80,13 @@ export interface MainLoad {
   podStatus: 'pending' | 'accepted' | 'rejected' | null;
   /** When the truck left the delivery point's geofence (the main backend records trip.departed_drop). */
   departedDropAt: Date | null;
+  /** Tracking's hand-entered ETA and location (main backend console); absent on created trips. */
+  manualEta?: MainManualEta | null;
+  manualLocation?: MainManualLocation | null;
   milestones: Record<string, string | null>;
   updatedAt: Date;
+  /** When the load (or created trip) was made: the tracking screen's list order. */
+  createdAt?: Date;
   /** A trip created from the tracking screen (tracking.trips), not a load: it has no stages, POD
    *  or main-backend workflow, only a vehicle, a driver number and its two places. */
   createdTrip?: boolean;
@@ -148,6 +153,22 @@ interface GeofenceRow {
   created_at: Date;
 }
 
+/** Tracking's ETA by hand after a driver call (main's loads.manual_eta_*): to the loading point
+ *  at Truck assigned, or a revised one to the drop (a FASTag-only load has no ETA of its own). */
+export interface MainManualEta {
+  etaAt: Date;
+  target: 'loading' | 'unloading';
+  setAt: Date | null;
+}
+
+/** The truck's location as Tracking entered it (main's loads.manual_location). */
+export interface MainManualLocation {
+  lat: number;
+  lng: number;
+  label: string | null;
+  setAt: Date;
+}
+
 export interface MainTripPoints {
   vehicleNumber: string | null;
   pickupLoadingPointId: string | null;
@@ -206,13 +227,28 @@ interface LoadRow {
   departed_drop_at: Date | null;
   closed_at: Date | null;
   updated_at: Date;
+  created_at: Date;
+  manual_eta_at: Date | null;
+  manual_eta_target: string | null;
+  manual_eta_set_at: Date | null;
+  manual_location: unknown;
 }
 
 /** Columns main adds by migration — absent on a main database that hasn't run them yet. */
 interface LoadColumns {
   trackingSource: boolean;
   departedDrop: boolean;
+  /** loads.loading_point_id: a loading point changed on the load itself (main's LoadLoadingPointOverride). */
+  loadingPoint: boolean;
+  /** loads.manual_eta_* / manual_location: what Tracking entered after a driver call. */
+  manualTracking: boolean;
 }
+
+/** The trip's pickup loading point: the load's own override, else its requisition's or posting's. */
+const pickupLoadingPointSql = (columns: LoadColumns) =>
+  columns.loadingPoint
+    ? 'COALESCE(l.loading_point_id, r.loading_point_id, p.pickup_loading_point_id)'
+    : 'COALESCE(r.loading_point_id, p.pickup_loading_point_id)';
 
 const loadSelect = (columns: LoadColumns) => `
   SELECT l.id, l.tenant_id, l.code, NULLIF(btrim(l.title), '') AS title, l.status::text AS status, l.posting_type::text AS posting_type,
@@ -222,7 +258,7 @@ const loadSelect = (columns: LoadColumns) => `
          l.driver_number,
          NULLIF(btrim(tm.gps_device_imei), '') AS device_imei,
          ${columns.trackingSource ? 'l.tracking_source::text' : 'NULL::text'} AS tracking_source,
-         COALESCE(r.loading_point_id, p.pickup_loading_point_id) AS loading_point_id,
+         ${pickupLoadingPointSql(columns)} AS loading_point_id,
          COALESCE(r.customer_delivery_point_id, p.drop_customer_delivery_point_id)
            AS delivery_point_id,
          COALESCE(r.customer_id, p.customer_id) AS customer_id,
@@ -236,7 +272,12 @@ const loadSelect = (columns: LoadColumns) => `
          l.truck_assigned_at, l.loading_confirmed_at, l.at_plant_at, l.in_transit_at,
          l.reached_delivery_point_at,
          l.delivered_at, l.pod_status::text AS pod_status, ${columns.departedDrop ? 'l.departed_drop_at' : 'NULL::timestamptz'} AS departed_drop_at,
-         l.closed_at, l.updated_at
+         l.closed_at, l.updated_at, l.created_at,
+         ${
+           columns.manualTracking
+             ? 'l.manual_eta_at, l.manual_eta_target, l.manual_eta_set_at, l.manual_location'
+             : 'NULL::timestamptz AS manual_eta_at, NULL::text AS manual_eta_target, NULL::timestamptz AS manual_eta_set_at, NULL::jsonb AS manual_location'
+         }
   FROM loads.loads l
   LEFT JOIN loads.requisitions r ON r.id = l.requisition_id
   LEFT JOIN loads.load_postings p ON p.id = l.posting_id
@@ -300,6 +341,16 @@ function toLoad(row: LoadRow): MainLoad {
         ? row.pod_status
         : null,
     departedDropAt: row.departed_drop_at,
+    manualEta:
+      row.manual_eta_at &&
+      (row.manual_eta_target === 'loading' || row.manual_eta_target === 'unloading')
+        ? {
+            etaAt: new Date(row.manual_eta_at),
+            target: row.manual_eta_target,
+            setAt: row.manual_eta_set_at ? new Date(row.manual_eta_set_at) : null,
+          }
+        : null,
+    manualLocation: manualLocationOf(row.manual_location),
     milestones: {
       loadingConfirmedAt: iso(row.loading_confirmed_at),
       atPlantAt: iso(row.at_plant_at),
@@ -308,6 +359,22 @@ function toLoad(row: LoadRow): MainLoad {
       deliveredAt: iso(row.delivered_at),
     },
     updatedAt: row.updated_at,
+    createdAt: row.created_at,
+  };
+}
+
+/** loads.manual_location as entered on the console (one Google Places pick); null if unusable. */
+function manualLocationOf(value: unknown): MainManualLocation | null {
+  if (!value || typeof value !== 'object') return null;
+  const v = value as Record<string, unknown>;
+  const lat = Number(v.lat);
+  const lng = Number(v.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || typeof v.setAt !== 'string') return null;
+  return {
+    lat,
+    lng,
+    label: typeof v.label === 'string' ? v.label : null,
+    setAt: new Date(v.setAt),
   };
 }
 
@@ -361,6 +428,7 @@ function createdTripToLoad(trip: TrackingTripEntity, deviceImei: string | null):
     departedDropAt: null,
     milestones: {},
     updatedAt: trip.updatedAt,
+    createdAt: trip.createdAt,
     createdTrip: true,
   };
 }
@@ -394,9 +462,10 @@ export class MainDataRepository {
   constructor(private readonly dataSource: DataSource) {}
 
   /**
-   * The loads SELECT. loads.tracking_source and loads.departed_drop_at arrive with main
-   * migrations — until they have run, select NULL instead, so tracking keeps working (it picks
-   * its own source order, and a delivered load isn't followed to the drop's exit).
+   * The loads SELECT. loads.tracking_source, loads.departed_drop_at and loads.loading_point_id
+   * arrive with main migrations — until they have run, select NULL instead (or the planned
+   * loading point), so tracking keeps working (it picks its own source order, and a delivered
+   * load isn't followed to the drop's exit).
    */
   private async select(): Promise<string> {
     return loadSelect(await this.columns());
@@ -407,19 +476,28 @@ export class MainDataRepository {
       .query(
         `SELECT column_name FROM information_schema.columns
          WHERE table_schema = 'loads' AND table_name = 'loads'
-           AND column_name IN ('tracking_source', 'departed_drop_at')`,
+           AND column_name IN ('tracking_source', 'departed_drop_at', 'loading_point_id', 'manual_eta_at')`,
       )
       .then((rows: Array<{ column_name: string }>) => {
         const names = new Set(rows.map((row) => row.column_name));
         return {
           trackingSource: names.has('tracking_source'),
           departedDrop: names.has('departed_drop_at'),
+          loadingPoint: names.has('loading_point_id'),
+          manualTracking: names.has('manual_eta_at'),
         };
       });
     try {
       const columns = await this.loadColumns;
       // look again once main migrates
-      if (!columns.trackingSource || !columns.departedDrop) this.loadColumns = undefined;
+      if (
+        !columns.trackingSource ||
+        !columns.departedDrop ||
+        !columns.loadingPoint ||
+        !columns.manualTracking
+      ) {
+        this.loadColumns = undefined;
+      }
       return columns;
     } catch (err) {
       this.loadColumns = undefined;
@@ -459,11 +537,17 @@ export class MainDataRepository {
     scope: TenantScope | null,
     statuses: readonly LoadStatus[],
     limit: number,
+    /** 'created': newest load first (the tracking screen's list). */
+    order: 'activity' | 'created' = 'activity',
   ): Promise<MainLoad[]> {
     const params: unknown[] = [statuses, limit];
+    const orderBy =
+      order === 'created'
+        ? 'l.created_at DESC, l.code DESC'
+        : 'COALESCE(l.at_plant_at, l.loading_confirmed_at) DESC NULLS LAST, l.code DESC';
     const rows: LoadRow[] = await this.dataSource.query(
       `${await this.select()} WHERE l.status::text = ANY($1::text[])${scoped(scope, 'l.tenant_id', params)}
-       ORDER BY COALESCE(l.at_plant_at, l.loading_confirmed_at) DESC NULLS LAST, l.code DESC LIMIT $2`,
+       ORDER BY ${orderBy} LIMIT $2`,
       params,
     );
     return rows.map(toLoad);
@@ -718,6 +802,7 @@ export class MainDataRepository {
    */
   async tripPoints(loadIds: string[]): Promise<Map<string, MainTripPoints>> {
     if (loadIds.length === 0) return new Map();
+    const columns = await this.columns();
     const rows: Array<{
       id: string;
       vehicle_number: string | null;
@@ -726,7 +811,7 @@ export class MainDataRepository {
       drop_loading_point_id: string | null;
     }> = await this.dataSource.query(
       `SELECT l.id, l.vehicle_number,
-              COALESCE(r.loading_point_id, p.pickup_loading_point_id) AS pickup_loading_point_id,
+              ${pickupLoadingPointSql(columns)} AS pickup_loading_point_id,
               COALESCE(r.customer_delivery_point_id, p.drop_customer_delivery_point_id)
                 AS drop_customer_delivery_point_id,
               p.drop_loading_point_id

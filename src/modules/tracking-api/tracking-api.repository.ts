@@ -4,7 +4,13 @@ import { encodePolyline, simplifyPolyline } from '../routes/route-geometry';
 import type { TenantScope } from '../../shared/auth/staff-token';
 import type { PointSource } from '../points';
 import { FastagCrossingRepository, type CrossingRow } from '../ingest-ulip';
-import { MainDataRepository, MainLoad, MainVehicle } from '../main-data';
+import {
+  MainDataRepository,
+  MainLoad,
+  MainManualEta,
+  MainManualLocation,
+  MainVehicle,
+} from '../main-data';
 import { ACTIVE_STATUSES, LoadStatus, trackingStateFor } from '../trips';
 import type { StatsPoint } from './vehicle-stats';
 import {
@@ -84,6 +90,9 @@ export interface TripRow {
   first_ping_at: Date | null;
   /** How an ended trip ended: delivered / closed, or called off. Null while it runs. */
   outcome: 'completed' | 'cancelled' | null;
+  /** Tracking's hand entries on the console (main's loads.manual_*); absent on created trips. */
+  manual_eta?: MainManualEta | null;
+  manual_location?: MainManualLocation | null;
   /** Only on trips created from the tracking screen (tracking.trips) — absent for load trips. */
   created?: CreatedTripExtras;
 }
@@ -311,24 +320,38 @@ export class TrackingApiRepository {
     return created ? (await this.toCreatedTripRows([created]))[0] : null;
   }
 
-  /** Created trips (newest first) ahead of load trips, `limit` in total. */
+  /** Load trips and created trips together, newest created first, `limit` in total. */
   async listTrips(scope: TenantScope, state: TripListState, limit: number): Promise<TripRow[]> {
     const statuses = LOAD_LIST_STATUSES[state];
     const createdStatuses = CREATED_TRIP_STATUSES[state];
-    const created = createdStatuses.length
-      ? await this.createdTrips.find({
-          where: { status: In(createdStatuses), ...tenantWhere(scope) },
-          order: { createdAt: 'DESC' },
-          take: limit,
-        })
-      : [];
-    const createdRows = await this.toCreatedTripRows(created);
-    const remaining = limit - createdRows.length;
-    const loadRows =
-      remaining > 0
-        ? await this.toTripRows(await this.mainData.loadsByStatus(scope, statuses, remaining))
-        : [];
-    return [...createdRows, ...loadRows];
+    const [created, loads] = await Promise.all([
+      createdStatuses.length
+        ? this.createdTrips.find({
+            where: { status: In(createdStatuses), ...tenantWhere(scope) },
+            order: { createdAt: 'DESC' },
+            take: limit,
+          })
+        : Promise.resolve([]),
+      this.mainData.loadsByStatus(scope, statuses, limit, 'created'),
+    ]);
+    // Each side is newest first; keep the newest `limit` of the two.
+    const newest = [
+      ...created.map((trip) => ({ at: trip.createdAt.getTime(), created: trip })),
+      ...loads.map((load) => ({ at: load.createdAt?.getTime() ?? 0, load })),
+    ]
+      .sort((a, b) => b.at - a.at)
+      .slice(0, limit);
+    const createdKept = newest.flatMap((entry) => ('created' in entry ? [entry.created] : []));
+    const loadsKept = newest.flatMap((entry) => ('load' in entry ? [entry.load] : []));
+    const [createdRows, loadRows] = await Promise.all([
+      this.toCreatedTripRows(createdKept),
+      this.toTripRows(loadsKept),
+    ]);
+    const rowById = new Map([...createdRows, ...loadRows].map((row) => [row.id, row]));
+    return newest.flatMap((entry) => {
+      const row = rowById.get('created' in entry ? entry.created.id : entry.load.id);
+      return row ? [row] : [];
+    });
   }
 
   /** How a created trip's truck will be tracked (vehicle id, driver account, source). */
@@ -628,6 +651,8 @@ export class TrackingApiRepository {
       destination: place(load.deliveryPointId),
       tracking_source: load.trackingSource,
       lr_number: load.lrNumber ?? null,
+      manual_eta: load.manualEta ?? null,
+      manual_location: load.manualLocation ?? null,
       vehicle_verified: verified.has(load.id),
       first_ping_at: firstPings.get(load.id) ?? null,
       outcome:

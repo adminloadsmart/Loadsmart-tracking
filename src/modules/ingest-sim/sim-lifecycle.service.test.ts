@@ -169,7 +169,6 @@ describe('SimLifecycleService', () => {
         tel: '9876543210',
         src: [18.78, 74.27],
         dest: [16.81, 81.53],
-        truckNumber: 'MH42BF0711',
         invoice: 'LD-1',
         loadId: 'load-1',
       }),
@@ -191,7 +190,7 @@ describe('SimLifecycleService', () => {
       operator: 'airtel',
       suggestion: null,
     });
-    const result = await service.run(at(61)); // the hourly re-check finds it approved and starts
+    const result = await service.run(at(96)); // the hourly re-check (early one ran at 35) finds it approved and starts
     expect(result.started).toBe(1);
     expect(store.rows[0].state).toBe('active');
   });
@@ -245,7 +244,7 @@ describe('SimLifecycleService', () => {
       });
       await service.run(at(0));
       setLoad(makeLoad({ status: 'in_transit_loading' }));
-      await service.run(at(5)); // texted 5 min ago, gap is 10
+      await service.run(at(1)); // texted 1 min ago, gap is 10
       expect(provider.checkConsent).toHaveBeenCalledTimes(1);
       expect(store.rows[0].consentStage).toBe(1);
     });

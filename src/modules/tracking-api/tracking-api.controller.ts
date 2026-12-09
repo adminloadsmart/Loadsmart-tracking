@@ -88,7 +88,13 @@ export class TrackingApiController {
   };
 
   trip = async (req: Request, res: Response) => {
-    respond(res, await this.service.trip(scopeOf(req), String(req.params.tripId)));
+    const { address } = (req.validatedQuery ?? {}) as { address?: 'true' | 'false' };
+    respond(
+      res,
+      await this.service.trip(scopeOf(req), String(req.params.tripId), {
+        address: address !== 'false',
+      }),
+    );
   };
 
   tripFastag = async (req: Request, res: Response) => {

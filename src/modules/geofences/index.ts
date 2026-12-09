@@ -62,10 +62,11 @@ const GEOFENCE_DWELL_NAMESPACE = '7d2e4a90-3b1c-5c6d-8e7f-0a9b8c7d6e5f';
  * for — on `tracking.events`, where the main backend moves the load's status and sends the
  * notifications.
  *
- * Timing: entering the drop's geofence is announced at once (trip.entered_drop_geofence). The
- * arrivals (trip.arrived_at_pickup / trip.arrived_at_drop) wait until the truck has been stopped
- * inside for the arrival wait, and trip.detention_detected until it has been inside for the
- * detention time. Those milestones are checked on every batch and again by tick() (scheduler
+ * Timing: a load arrives (trip.arrived_at_pickup / trip.arrived_at_drop) as soon as the truck
+ * enters the geofence (Tracking Scope of Work §5); a truck first seen already inside arrives once
+ * it has been stopped there for the arrival wait. A created trip announces the drop at once
+ * (trip.entered_drop_geofence) and arrives only after the wait. trip.detention_detected waits
+ * until the truck has been inside for the detention time. Those milestones are checked on every batch and again by tick() (scheduler
  * leader), because a stopped truck sends little and SIM pings are 10-20 min apart.
  *
  * Retry safety mirrors the rules: events go to Postgres (idempotent ids) before the Redis state

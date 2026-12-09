@@ -322,7 +322,6 @@ export class SimLifecycleService {
       dest: dest.coords,
       destName: dest.place?.name ?? typed?.endName ?? 'Destination',
       destAddress: dest.place?.address ?? typed?.endAddress ?? undefined,
-      truckNumber: load.vehicleNumber ?? points.vehicleNumber ?? '',
       invoice: simInvoiceOf(load),
       loadId: load.id,
     };

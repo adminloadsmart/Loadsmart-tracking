@@ -93,6 +93,37 @@ describe('SimPollJob', () => {
     expect(store.polled.get('row-1')?.error).toBeUndefined();
   });
 
+  it("saves Intugine's newest ETA for the trip, even when no location is new", async () => {
+    const saved: Array<[string, number]> = [];
+    const etas = {
+      save: async (tripId: string, eta: { etaAtMs: number }) =>
+        void saved.push([tripId, eta.etaAtMs]),
+    };
+    const rows = [
+      location(10, { curr_ETA: new Date(T0 + 600 * MIN).toISOString() }),
+      location(20, { curr_ETA: new Date(T0 + 620 * MIN).toISOString() }),
+    ];
+    const { store, cursors } = setup();
+    const cursorStore: SimCursorStore = {
+      get: async () => cursors.get('INT-1') ?? T0 + 20 * MIN, // both rows already ingested
+      set: async () => undefined,
+      getStep: async () => 1,
+      setStep: async () => undefined,
+      delete: async () => undefined,
+    };
+    const job = new SimPollJob(
+      { fetchLocations: async () => rows },
+      store,
+      cursorStore,
+      { getTripRefsForVehicles: async () => new Map() } as unknown as ActiveTripIndex,
+      { publish: async () => undefined } as unknown as PointPublisher,
+      { limit: 50 },
+      etas,
+    );
+    expect(await job.run(data, T0 + 30 * MIN)).toMatchObject({ accepted: 0, stale: 2 });
+    expect(saved).toEqual([['load-1', T0 + 620 * MIN]]);
+  });
+
   it('does not publish a location twice', async () => {
     const { job, published } = setup({ rows: [location(10), location(20)] });
     await job.run(data, T0 + 30 * MIN);

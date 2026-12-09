@@ -17,6 +17,8 @@ export function createApp({ publicRouters, authMiddleware, routers }: Container)
   const app = express();
 
   app.disable('x-powered-by');
+  // Behind the LB, so req.ip is the client (per-IP limits on the public share-link routes).
+  if (env.trustProxy > 0) app.set('trust proxy', env.trustProxy);
   app.use(helmet());
   app.use(
     cors({
@@ -40,6 +42,7 @@ export function createApp({ publicRouters, authMiddleware, routers }: Container)
     app.use('/docs', createDocsRouter());
   }
 
+  // No auth: public share-link tracking (the token in the URL is the credential).
   for (const { path, router } of publicRouters) {
     app.use(`${API_VERSION_PREFIX}${path}`, router);
   }

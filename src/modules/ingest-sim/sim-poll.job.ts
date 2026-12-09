@@ -11,6 +11,7 @@ import {
   toNormalizedPoint,
   type SimOwner,
 } from './intugine.contract';
+import { latestSimProviderEta, type SimEtaStore } from './sim-eta';
 import type { SimTripStore } from './sim-trip.repository';
 
 /** Intugine trip id → last published location time (epoch ms). Keeps a re-polled location from being ingested twice. */
@@ -118,6 +119,8 @@ export class SimPollJob {
     private readonly activeTrips: ActiveTripIndex,
     private readonly publisher: PointPublisher,
     private readonly options: SimPollOptions,
+    /** Where Intugine's own ETA for the trip is kept (the screen's fallback ETA). */
+    private readonly etas: Pick<SimEtaStore, 'save'> | null = null,
   ) {}
 
   async run(data: SimPollJobData, nowMs = Date.now()): Promise<SimPollResult> {
@@ -137,12 +140,14 @@ export class SimPollJob {
 
     const cursor = await this.cursors.get(data.intugineTripId);
     const fresh = new Map<number, ReturnType<typeof locationRowSchema.parse>>();
+    const valid: Array<ReturnType<typeof locationRowSchema.parse>> = [];
     for (const raw of rows) {
       const parsed = locationRowSchema.safeParse(raw);
       if (!parsed.success) {
         counts.invalid++;
         continue;
       }
+      valid.push(parsed.data);
       const ms = locationTimeMs(parsed.data);
       if (ms === null || !hasPosition(parsed.data)) {
         counts.no_fix++;
@@ -176,6 +181,10 @@ export class SimPollJob {
       await this.publisher.publish(points);
       await this.cursors.set(data.intugineTripId, times[times.length - 1]);
     }
+
+    // Every poll returns the whole trip, so this holds even when no location is new.
+    const eta = this.etas ? latestSimProviderEta(valid) : null;
+    if (eta) await this.etas!.save(data.tripId, eta);
 
     await this.store.markPolled(data.rowId, now, {
       lastPointAt: times.length > 0 ? new Date(times[times.length - 1]) : undefined,

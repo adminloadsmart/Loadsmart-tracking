@@ -2,7 +2,7 @@ import type Redis from 'ioredis';
 import type { Logger } from 'pino';
 import type { MainDataRepository } from '../main-data';
 import type { RouteStore } from '../routes/route.store';
-import type { RouteVersion } from '../routes/trip-routes';
+import type { TripRoutes } from '../routes/trip-routes';
 import type { InTransitTrip, RoutesRepository } from '../routes/routes.repository';
 import { mapWithConcurrency } from '../../shared/utils/concurrency';
 import { RULE_DEFAULTS } from './defaults';
@@ -10,7 +10,7 @@ import { alreadyLateSeverity, evaluateDelay, lateNoticeDue, promisedTime } from 
 import { ruleStateKey, RuleEngine } from './rule-engine';
 import { alertId, episodeId, noticeId, num } from './rule-helpers';
 import { AlertChange, RulesRepository } from './rules.repository';
-import type { ProgressState } from './rules/progress-gps.rule';
+import { replayProgress, type ProgressState } from './rules/progress-gps.rule';
 import { DelayCause, Effects, SEVERITY_RANK, Severity } from './rule.types';
 import { LruMap } from '../../shared/utils/lru';
 
@@ -23,6 +23,10 @@ type ProgressSource = (typeof PROGRESS_SOURCES)[number];
 export const tripEtaKey = (tripId: string) => `trk:trip:${tripId}:eta`;
 const delayStateKey = (tripId: string) => `trk:delay:${tripId}`;
 const OPEN_SET = 'trk:delay:open';
+/** Set while a trip's progress was just rebuilt from its stored fixes (per route version), so a
+ *  trip with none to rebuild from is not queried again every minute. */
+const rebuildKey = (tripId: string, version: number) => `trk:delay:${tripId}:rebuilt:${version}`;
+const REBUILD_RETRY_S = 15 * 60;
 /** How long a company's LS_N_0030 limit (main's org setting) is cached. */
 const THRESHOLD_TTL_MS = 5 * 60_000;
 /** In-transit trips evaluated at once per tick (each a handful of Redis calls, rarely Postgres). */
@@ -111,7 +115,7 @@ export class DelayMonitor {
       const tripRoutes = routes.get(trip.id);
       if (!tripRoutes) return [];
       try {
-        const result = await this.evaluateTrip(trip, tripRoutes.primary, nowMs);
+        changes.push(...(await this.evaluateTrip(trip, tripRoutes, nowMs)));
         evaluated += 1;
         return result;
       } catch (err) {
@@ -138,14 +142,17 @@ export class DelayMonitor {
 
   private async evaluateTrip(
     trip: InTransitTrip,
-    primary: Pick<RouteVersion, 'version' | 'geometry' | 'time' | 'promisedAt'>,
+    routes: TripRoutes,
     nowMs: number,
   ): Promise<AlertChange[]> {
+    const primary = routes.primary;
     const state: DelayState = {
       ...emptyState(),
       ...parseState(await this.redis.hgetall(delayStateKey(trip.id))),
     };
-    const found = await this.progress(trip, primary.version);
+    const found =
+      (await this.progress(trip, primary.version)) ??
+      (await this.rebuildProgress(trip, routes, nowMs));
     const progress = found?.state ?? null;
     // An open alert keeps its rule; otherwise the freshest progress decides (SIM → DELAY-SIM).
     const rule: DelayRuleId =
@@ -184,7 +191,12 @@ export class DelayMonitor {
       progress,
       params: p,
     });
-    if (stale) {
+    // Stale with an ETA already shown: keep it, marked stale. Stale with none yet (the route came
+    // after the last fix): show the estimate from the last known progress, marked stale, rather
+    // than no ETA at all.
+    const keepLastEta =
+      stale && (!progress?.lastFixMs || (await this.redis.hexists(tripEtaKey(trip.id), 'etaAt')));
+    if (keepLastEta) {
       await this.redis.hset(tripEtaKey(trip.id), { stale: '1', evaluatedAt: String(nowMs) });
     } else {
       await this.redis.hset(tripEtaKey(trip.id), {
@@ -198,7 +210,7 @@ export class DelayMonitor {
         speedKmh: String(estimate.speedKmh),
         paceFactor: String(estimate.paceFactor),
         basis: estimate.basis,
-        stale: '0',
+        stale: stale ? '1' : '0',
         evaluatedAt: String(nowMs),
       });
       // Written by the pre-transit ETA while the truck was still before the plant exit.
@@ -462,6 +474,45 @@ export class DelayMonitor {
     ]);
     await this.redis.del(delayStateKey(tripId));
     return changes;
+  }
+
+  /**
+   * No progress on the trip's current route yet, but fixes stored from before it had one (the
+   * route was planned or approved after the truck set off): replay them, once per route version,
+   * and save the result where the processor keeps progress, so live fixes carry on from it.
+   */
+  private async rebuildProgress(
+    trip: InTransitTrip,
+    routes: TripRoutes,
+    nowMs: number,
+  ): Promise<{ state: ProgressState; source: ProgressSource } | null> {
+    const claimed = await this.redis.set(
+      rebuildKey(trip.id, routes.primary.version),
+      '1',
+      'EX',
+      REBUILD_RETRY_S,
+      'NX',
+    );
+    if (claimed !== 'OK') return null;
+    const setting = (await this.engine.settings(trip.tenant_id, nowMs)).get(RULE);
+    if (!setting?.enabled) return null;
+    const points = await this.routes.tripProgressPoints(
+      trip.id,
+      trip.in_transit_at ?? trip.tracking_started_at,
+    );
+    const state = replayProgress(trip.id, routes, points, setting.params);
+    if (!state) return null;
+    const source = points[points.length - 1].source;
+    await this.redis.hset(
+      ruleStateKey(trip.vehicle_id),
+      `${RULE}|${source}`,
+      JSON.stringify(state),
+    );
+    this.logger.info(
+      { tripId: trip.id, fixes: points.length, alongKm: Math.round(state.furthestAlongM / 1000) },
+      'Delay progress rebuilt from stored fixes',
+    );
+    return { state, source };
   }
 
   /** The freshest progress for the trip's current route version, from any GPS source. */

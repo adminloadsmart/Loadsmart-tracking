@@ -17,6 +17,7 @@ export const TAGS = {
   ALERTS: 'alerts',
   RULE_SETTINGS: 'rule-settings',
   ROUTES: 'routes',
+  SHARE_LINKS: 'share-links',
 } as const;
 
 /**

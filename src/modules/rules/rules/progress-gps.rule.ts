@@ -1,5 +1,7 @@
+import type { PointSource } from '../../points';
+import type { TripRoutes } from '../../routes/trip-routes';
 import { num } from '../rule-helpers';
-import { FixRule } from '../rule.types';
+import { Effects, FixRule, RuleFix } from '../rule.types';
 
 export interface ProgressSample {
   t: number;
@@ -79,3 +81,44 @@ export const progressGpsRule: FixRule<ProgressState> = {
     return s;
   },
 };
+
+/**
+ * The trip's progress rebuilt from fixes it already stored. Progress only moves on fixes that
+ * arrive once the trip has a route, so a route planned (or approved) after the truck set off would
+ * otherwise read 0 km covered and no ETA until the next fix. Replays the fixes through the rule
+ * exactly as live ones are; null when there are none.
+ */
+export function replayProgress(
+  tripId: string,
+  routes: TripRoutes,
+  points: ReadonlyArray<{ t: number; lat: number; lng: number; source: PointSource }>,
+  params: Record<string, number | boolean | string>,
+): ProgressState | null {
+  const ctx = {
+    tenantId: '',
+    vehicleId: '',
+    nowMs: Date.now(),
+    params,
+    vehicle: { bodyType: null },
+    route: routes,
+  };
+  let state = progressGpsRule.initial();
+  for (const point of [...points].sort((a, b) => a.t - b.t)) {
+    const fix: RuleFix = {
+      t: point.t,
+      lat: point.lat,
+      lng: point.lng,
+      speedKmh: null,
+      source: point.source,
+      tripId,
+      inTransit: true,
+      live: false,
+      ignition: null,
+      accuracyM: null,
+      satellites: null,
+      gpsPositioned: null,
+    };
+    state = progressGpsRule.onFix(state, fix, ctx, new Effects());
+  }
+  return state.tripId ? state : null;
+}
