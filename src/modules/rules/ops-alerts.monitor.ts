@@ -2,6 +2,7 @@ import type Redis from 'ioredis';
 import type { Logger } from 'pino';
 import type { SimTripRow } from '../ingest-sim';
 import type { MainDataRepository, MainLoad } from '../main-data';
+import { AFTER_DELIVERY_STATUSES } from '../trips/trip-state';
 import { RULE_DEFAULTS } from './defaults';
 import { tripEtaKey } from './delay.monitor';
 import type { RuleEngine } from './rule-engine';
@@ -31,6 +32,7 @@ type Wanted = Map<
  *    (the SIM row is created when the memo is accepted — Truck assigned);
  *  - EWAY-EXPIRY: on the way to the drop, the e-way bill expires before the ETA (warning), or has
  *    expired already (critical). The ETA is the tracking ETA, else Tracking's hand-entered one.
+ * It also closes every alert still open on a load that has been delivered (`load_delivered`).
  * Raised with deterministic ids (replays are no-ops) and closed when the condition is gone.
  */
 export class OpsAlertsMonitor {
@@ -77,6 +79,14 @@ export class OpsAlertsMonitor {
         reason: 'condition_cleared',
       });
       await this.redis.srem(OPEN_SET, member);
+    }
+    // Any alert still open once its load is delivered (a delay, a halt, consent, …) closes with it.
+    for (const open of await this.repository.openAlertsOnLoadsIn(AFTER_DELIVERY_STATUSES, 5_000)) {
+      effectsFor(open.tenantId, open.vehicleId).alert({
+        op: 'close',
+        id: open.id,
+        reason: 'load_delivered',
+      });
     }
     if (raises.size === 0) return [];
     return this.repository.applyEffects(

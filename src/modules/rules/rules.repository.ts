@@ -266,6 +266,24 @@ export class RulesRepository {
     }
   }
 
+  /** Alerts still open (or acknowledged) on loads that have since been delivered: they close with
+   *  the load. Created trips have no load row, so they never match. */
+  async openAlertsOnLoadsIn(
+    statuses: readonly string[],
+    limit: number,
+  ): Promise<Array<{ id: string; tenantId: string; vehicleId: string }>> {
+    const rows: Array<{ id: string; tenant_id: string; vehicle_id: string }> =
+      await this.dataSource.query(
+        `SELECT a.id, a.tenant_id, a.vehicle_id
+           FROM tracking.alerts a
+           JOIN loads.loads l ON l.id = a.trip_id
+          WHERE a.status <> 'closed' AND l.status::text = ANY($1::text[])
+          LIMIT $2`,
+        [statuses, limit],
+      );
+    return rows.map((row) => ({ id: row.id, tenantId: row.tenant_id, vehicleId: row.vehicle_id }));
+  }
+
   /** What LS_N_0030 names as the main reason for a delay (see TripDelayCauses). */
   async tripDelayCauses(tripId: string): Promise<TripDelayCauses> {
     const causeRules: RuleId[] = ['HALT-GPS', 'HALT-SIM', 'DEV-GPS', 'DEV-SIM'];
@@ -283,7 +301,10 @@ export class RulesRepository {
           .filter((r) => ruleIds.includes(r.rule_id))
           .reduce((sum, r) => sum + Number(r.minutes ?? 0), 0),
       );
-    return { haltMin: minutes('HALT-GPS', 'HALT-SIM'), deviationMin: minutes('DEV-GPS', 'DEV-SIM') };
+    return {
+      haltMin: minutes('HALT-GPS', 'HALT-SIM'),
+      deviationMin: minutes('DEV-GPS', 'DEV-SIM'),
+    };
   }
 
   loadSettings(tenantId: string): Promise<RuleSettingRow[]> {
