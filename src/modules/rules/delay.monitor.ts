@@ -115,7 +115,7 @@ export class DelayMonitor {
       const tripRoutes = routes.get(trip.id);
       if (!tripRoutes) return [];
       try {
-        changes.push(...(await this.evaluateTrip(trip, tripRoutes, nowMs)));
+        const result = await this.evaluateTrip(trip, tripRoutes, nowMs);
         evaluated += 1;
         return result;
       } catch (err) {
