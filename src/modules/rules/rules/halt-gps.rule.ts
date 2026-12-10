@@ -47,10 +47,7 @@ export interface HaltState {
  *  - A data gap > 10 min is "No data", not a halt — unless the fixes either side are within 200 m.
  *  - Buffered/old fixes are recorded but raise no alert.
  */
-function createHaltRule(
-  ruleId: 'HALT-GPS',
-  sources: PointSource[],
-): FixRule<HaltState> {
+function createHaltRule(ruleId: 'HALT-GPS', sources: PointSource[]): FixRule<HaltState> {
   const RULE: RuleId = ruleId;
   return {
     id: RULE,
